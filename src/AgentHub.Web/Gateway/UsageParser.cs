@@ -13,18 +13,21 @@ internal sealed record UsagePart(string? Model, TokenUsage Usage);
 internal abstract class UsageParser(long requestTextBytes)
 {
     private const int BytesPerToken = 4; // rough, only for replies that broke off
+    private long _textBytes, _thinkingBytes, _sealedBytes;
 
     /// <summary>The provider reported its final numbers.</summary>
     public bool Complete { get; protected set; }
+    /// <summary>Something billed was estimated although the reply came to its end.</summary>
+    public bool Guessed { get; protected set; }
     /// <summary>An error arrived inside a 200 stream.</summary>
     public bool Failed { get; protected set; }
-    protected long OutputTextBytes { get; private set; }
     protected bool UsageSeen { get; set; }
 
-    public static UsageParser For(ProviderKind provider, string model, string upstreamModel, long requestTextBytes, DateTime nowUtc) => provider switch
+    /// <param name="imageModel">Model of OpenAI's image tool, when the request offers it.</param>
+    public static UsageParser For(ProviderKind provider, string model, string upstreamModel, long requestTextBytes, DateTime nowUtc, string? imageModel = null) => provider switch
     {
         ProviderKind.Anthropic => new AnthropicParser(upstreamModel, requestTextBytes),
-        ProviderKind.OpenAI => new OpenAiParser(model, requestTextBytes, nowUtc),
+        ProviderKind.OpenAI => new OpenAiParser(model, requestTextBytes, nowUtc, imageModel ?? RequestInfo.DefaultImageModel),
         _ => new GeminiParser(requestTextBytes),
     };
 
@@ -33,19 +36,22 @@ internal abstract class UsageParser(long requestTextBytes)
     public virtual void OnEnd() { }
     public abstract List<UsagePart> Result();
 
-    public void AddUnreadOutput(long bytes) => OutputTextBytes += bytes;
+    public void AddUnreadOutput(long bytes) => _textBytes += bytes;
 
-    protected void AddText(JsonElement parent, string name)
-    {
-        if (parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String)
-            OutputTextBytes += Encoding.UTF8.GetByteCount(v.GetString()!);
-    }
+    protected void AddText(JsonElement parent, string name) => _textBytes += Bytes(parent, name);
+    protected void AddThinking(JsonElement parent, string name) => _thinkingBytes += Bytes(parent, name);
+    /// <summary>Reasoning the provider hands out only encrypted, in base64. Its size tells roughly how much there was.</summary>
+    protected void AddSealed(JsonElement parent, string name) => _sealedBytes += Bytes(parent, name) * 3 / 4;
+
+    private static long Bytes(JsonElement parent, string name) => Text(parent, name) is { } text ? Encoding.UTF8.GetByteCount(text) : 0;
 
     /// <summary>Fills the gaps when the reply broke off before the final numbers.</summary>
     protected TokenUsage Final(TokenUsage u)
     {
         if (Complete) return u;
-        var output = Math.Max(u.Output, (OutputTextBytes + BytesPerToken - 1) / BytesPerToken);
+        // Readable thinking and its encrypted form are the same tokens.
+        var bytes = _textBytes + Math.Max(_thinkingBytes, _sealedBytes);
+        var output = Math.Max(u.Output, (bytes + BytesPerToken - 1) / BytesPerToken);
         return UsageSeen ? u with { Output = output } : u with { Input = requestTextBytes / BytesPerToken, Output = output };
     }
 
@@ -77,10 +83,14 @@ internal sealed class AnthropicParser(string upstreamModel, long requestTextByte
             case "message_start":
                 Merge(Child(Child(root, "message"), "usage"));
                 break;
+            case "content_block_start":
+                AddSealed(Child(root, "content_block"), "data"); // redacted_thinking
+                break;
             case "content_block_delta":
                 var delta = Child(root, "delta");
                 AddText(delta, "text");
-                AddText(delta, "thinking");
+                AddThinking(delta, "thinking");
+                AddSealed(delta, "signature");
                 AddText(delta, "partial_json");
                 break;
             case "message_delta":
@@ -151,13 +161,18 @@ internal sealed class AnthropicParser(string upstreamModel, long requestTextByte
 }
 
 /// <summary>Responses and Chat Completions. Cached and cache-written tokens are part of the input count.</summary>
-internal sealed class OpenAiParser(string model, long requestTextBytes, DateTime nowUtc) : UsageParser(requestTextBytes)
+internal sealed class OpenAiParser(string model, long requestTextBytes, DateTime nowUtc, string imageModel) : UsageParser(requestTextBytes)
 {
     private TokenUsage _usage = new();
     private string? _tier;
     private bool _finished;
-    private long _webSearches, _fileSearches;
+    private long _webSearches, _fileSearches, _images;
     private long? _billedSearches;
+    private TokenUsage? _imageUsage;
+    private readonly List<UsagePart> _drawings = [];
+
+    /// <summary>For an image without a token count: the most one costs at 1024x1024 (OpenAI's image guide, December 2026).</summary>
+    private const int TokensPerImage = 7024;
 
     public override void OnMessage(JsonElement root)
     {
@@ -165,11 +180,16 @@ internal sealed class OpenAiParser(string model, long requestTextBytes, DateTime
         var type = Text(root, "type");
         if (type is not null && type.StartsWith("response.", StringComparison.Ordinal))
         {
-            AddText(root, "delta");
+            if (type.StartsWith("response.reasoning", StringComparison.Ordinal)) AddThinking(root, "delta");
+            else AddText(root, "delta");
             var response = Child(root, "response");
             _tier = Text(response, "service_tier") ?? _tier;
             Take(Child(response, "usage"));
-            if (type is "response.output_item.done") CountTool(Child(root, "item"));
+            if (type is "response.output_item.done")
+            {
+                CountTool(Child(root, "item"));
+                AddSealed(Child(root, "item"), "encrypted_content");
+            }
             if (type is "response.completed" or "response.incomplete" or "response.failed" or "response.done")
             {
                 Complete = UsageSeen;
@@ -185,7 +205,7 @@ internal sealed class OpenAiParser(string model, long requestTextBytes, DateTime
         {
             var delta = Child(choice, "delta");
             AddText(delta, "content");
-            AddText(delta, "reasoning_content");
+            AddThinking(delta, "reasoning_content");
             AddText(delta, "refusal");
             foreach (var call in Items(Child(delta, "tool_calls"))) AddText(Child(call, "function"), "arguments");
             if (Text(choice, "finish_reason") is not null) _finished = true;
@@ -221,9 +241,17 @@ internal sealed class OpenAiParser(string model, long requestTextBytes, DateTime
     /// </summary>
     private void TakeTools(JsonElement response)
     {
+        var images = Child(Child(response, "tool_usage"), "image_gen");
+        if (Number(images, "output_tokens") is { } drawn)
+        {
+            var input = Number(images, "input_tokens") ?? 0;
+            var cached = Math.Min(Number(images, "cached_tokens") ?? 0, input);
+            _imageUsage = new() { Input = input - cached, CacheRead = cached, Output = drawn };
+        }
         _billedSearches = Number(Child(Child(response, "tool_usage"), "web_search"), "num_requests") ?? _billedSearches;
         if (Child(response, "output") is not { ValueKind: JsonValueKind.Array } output || output.GetArrayLength() == 0) return;
-        (_webSearches, _fileSearches) = (0, 0);
+        (_webSearches, _fileSearches, _images) = (0, 0, 0);
+        _drawings.Clear();
         foreach (var item in output.EnumerateArray()) CountTool(item);
     }
 
@@ -234,15 +262,33 @@ internal sealed class OpenAiParser(string model, long requestTextBytes, DateTime
         var type = Text(item, "type");
         if (type == "web_search_call" && Text(Child(item, "action"), "type") == "search") _webSearches++;
         if (type == "file_search_call") _fileSearches++;
+        if (type != "image_generation_call") return;
+        _images++;
+        // An SVG is written by a text model, which may be another one than the caller asked for.
+        var svg = Child(item, "svg_usage");
+        if (Text(svg, "model") is { } author)
+            _drawings.Add(new(author, new() { Input = Number(svg, "input_tokens") ?? 0, Output = Number(svg, "output_tokens") ?? 0 }));
     }
 
-    public override List<UsagePart> Result() =>
-    [
-        new(null, Final(_usage) with
+    public override List<UsagePart> Result()
+    {
+        var parts = new List<UsagePart>
         {
-            RateFactor = PriceRules.OpenAiFactor(model, _tier, nowUtc), WebSearches = _billedSearches ?? _webSearches, FileSearches = _fileSearches,
-        }),
-    ];
+            new(null, Final(_usage) with
+            {
+                RateFactor = PriceRules.OpenAiFactor(model, _tier, nowUtc), WebSearches = _billedSearches ?? _webSearches, FileSearches = _fileSearches,
+            }),
+        };
+        parts.AddRange(_drawings);
+        // Calls without a record may be missing from the provider's sum, so images next to a zero are estimated too.
+        if (_imageUsage is { Total: > 0 }) parts.Add(new(imageModel, _imageUsage));
+        else if (_images > 0)
+        {
+            Guessed = true;
+            parts.Add(new(imageModel, new() { Output = _images * TokensPerImage }));
+        }
+        return parts;
+    }
 }
 
 /// <summary>Every chunk repeats the totals so far. Cached tokens are part of the prompt; thoughts are billed as output.</summary>
@@ -261,7 +307,12 @@ internal sealed class GeminiParser(long requestTextBytes) : UsageParser(requestT
         }
         foreach (var candidate in Items(Child(root, "candidates")))
         {
-            foreach (var part in Items(Child(Child(candidate, "content"), "parts"))) AddText(part, "text");
+            foreach (var part in Items(Child(Child(candidate, "content"), "parts")))
+            {
+                if (Child(part, "thought").ValueKind == JsonValueKind.True) AddThinking(part, "text");
+                else AddText(part, "text");
+                AddSealed(part, "thoughtSignature");
+            }
             if (Text(candidate, "finishReason") is not null) _finished = true;
         }
         if (Child(root, "error").ValueKind == JsonValueKind.Object) Failed = true;

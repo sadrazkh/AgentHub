@@ -20,7 +20,16 @@ internal static class HeaderRules
     {
         "Host", "Content-Length", "Content-Encoding", "Accept-Encoding", "Expect", "Cookie", "Forwarded", "Via", "X-Real-IP",
         "x-api-key", "x-goog-api-key", DeviceKeys.HeaderName,
+        // They could turn off the usage report or make the call another one than was checked here.
+        "X-Goog-FieldMask", "X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override",
     };
+
+    /// <summary>
+    /// Codex names fields it can do without in x-codex-exclude and x-codex-exclude-stream-fields. Only what the real
+    /// client sends (0.180.0) is passed on: "usage" there would hide the use.
+    /// </summary>
+    private const string Exclusions = "x-codex-exclude";
+    private static readonly HashSet<string> HarmlessExclusions = ["tools", "usage.attribution", "delta.sequence_number", "reasoning.added.encrypted_content"];
 
     /// <summary>They belong to the caller's own account and would clash with the organisation's key.</summary>
     private static readonly HashSet<string> CallerAccount = new(StringComparer.OrdinalIgnoreCase)
@@ -33,7 +42,7 @@ internal static class HeaderRules
         "Set-Cookie", "Alt-Svc", "Strict-Transport-Security", "Server", "Date",
     };
 
-    public static void CopyRequest(HttpRequest from, HttpRequestMessage to, AccessMode mode, string hubKey)
+    public static void CopyRequest(HttpRequest from, HttpRequestMessage to, ProviderKind provider, AccessMode mode, string hubKey)
     {
         var nominated = from.Headers.Connection.ToString().Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         foreach (var (name, values) in from.Headers)
@@ -42,11 +51,32 @@ internal static class HeaderRules
             if (mode == AccessMode.ApiPool && CallerAccount.Contains(name)) continue;
             if (nominated.Contains(name, StringComparer.OrdinalIgnoreCase)) continue;
             if (Holds(values, hubKey)) continue; // wherever a client repeats it, the hub key stays here
+            if (!IsSendable(values)) continue;
+            if (provider == ProviderKind.Gemini && name.Equals("Accept", StringComparison.OrdinalIgnoreCase)) continue; // Google can also answer in protobuf
+            if (name.StartsWith(Exclusions, StringComparison.OrdinalIgnoreCase))
+            {
+                var kept = values.ToString().Split(',', StringSplitOptions.TrimEntries).Where(HarmlessExclusions.Contains);
+                if (string.Join(',', kept) is { Length: > 0 } text) to.Headers.TryAddWithoutValidation(name, text);
+                continue;
+            }
             if (!to.Headers.TryAddWithoutValidation(name, (IEnumerable<string?>)values))
                 to.Content?.Headers.TryAddWithoutValidation(name, (IEnumerable<string?>)values);
         }
         to.Headers.TryAddWithoutValidation("Accept-Encoding", "identity");
+        // It was read as this, so it must not be announced as something else, such as another character set.
+        if (to.Content is { } content) content.Headers.ContentType = new("application/json");
     }
+
+    /// <summary>HttpClient throws on anything but ASCII, which would look like a broken connection.</summary>
+    private static bool IsSendable(StringValues values)
+    {
+        foreach (var v in values)
+            if (v is not null && v.AsSpan().ContainsAnyExcept(Printable)) return false;
+        return true;
+    }
+
+    private static readonly System.Buffers.SearchValues<char> Printable =
+        System.Buffers.SearchValues.Create("\t" + string.Concat(Enumerable.Range(' ', '~' - ' ' + 1).Select(c => (char)c)));
 
     private static bool Holds(StringValues values, string hubKey)
     {
@@ -97,9 +127,14 @@ internal static class HeaderRules
         return wait is { } w && w < TimeSpan.Zero ? TimeSpan.Zero : wait;
     }
 
-    /// <summary>The query string without credentials.</summary>
-    public static string Query(HttpRequest request, string hubKey)
+    /// <summary>
+    /// The query string without credentials. For Gemini only "alt", the one parameter its clients need: Google's
+    /// "fields" and other formats would hide the use.
+    /// </summary>
+    public static string Query(HttpRequest request, ProviderKind provider, string hubKey)
     {
+        if (provider == ProviderKind.Gemini)
+            return Array.Find(request.Query["alt"].ToArray(), v => v is "sse" or "json") is { } alt ? "?alt=" + alt : "";
         var query = request.QueryString.Value;
         if (string.IsNullOrEmpty(query)) return "";
         var kept = query[1..].Split('&').Where(p =>

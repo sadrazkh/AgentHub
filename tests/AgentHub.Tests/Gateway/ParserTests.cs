@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using AgentHub.Core.Data;
@@ -109,6 +110,32 @@ public class ParserTests
     }
 
     [Fact]
+    public void A_cut_reply_counts_sealed_reasoning_once()
+    {
+        long Output(ProviderKind provider, params string[] events) =>
+            Assert.Single(Run(provider, string.Concat(events.Select(e => $"data: {e}\n\n")), true, clean: false).Parts).Usage.Output;
+        var sealed_ = new string('x', 1600); // 1200 bytes, 300 tokens
+
+        Assert.Equal(301, Output(ProviderKind.Anthropic, $$$"""{"type":"content_block_delta","delta":{"type":"signature_delta","signature":"{{{sealed_}}}"}}""", """{"type":"content_block_delta","delta":{"text":"abcd"}}"""));
+        Assert.Equal(300, Output(ProviderKind.Anthropic, $$$"""{"type":"content_block_start","content_block":{"type":"redacted_thinking","data":"{{{sealed_}}}"}}"""));
+        // The readable text of the same thinking does not add to it.
+        Assert.Equal(300, Output(ProviderKind.Anthropic, $$$"""{"type":"content_block_delta","delta":{"thinking":"some words"}}""", $$$"""{"type":"content_block_delta","delta":{"signature":"{{{sealed_}}}"}}"""));
+        Assert.Equal(300, Output(ProviderKind.OpenAI, """{"type":"response.reasoning_summary_text.delta","delta":"some words"}""", $$$"""{"type":"response.output_item.done","item":{"encrypted_content":"{{{sealed_}}}"}}"""));
+        Assert.Equal(301, Output(ProviderKind.Gemini, $$$"""{"candidates":[{"content":{"parts":[{"text":"abcd","thoughtSignature":"{{{sealed_}}}"}]}}]}"""));
+    }
+
+    [Fact]
+    public void OpenAi_images_without_a_token_count_are_estimated()
+    {
+        var (parts, parser) = Run(ProviderKind.OpenAI, """
+            {"object":"response","usage":{"input_tokens":1,"output_tokens":1},"output":[{"type":"image_generation_call","status":"completed"},
+             {"type":"image_generation_call","status":"completed","svg_usage":{"model":"gpt-6.2-astra","input_tokens":5,"output_tokens":6}},{"type":"image_generation_call","status":"failed"}]}
+            """, false);
+        Assert.True(parser is { Complete: true, Guessed: true });
+        Assert.Equal([("gpt-6.2-astra", 6), (RequestInfo.DefaultImageModel, 2 * 7024)], parts.Skip(1).Select(p => (p.Model!, (int)p.Usage.Output)));
+    }
+
+    [Fact]
     public void Gemini_service_tier_scales_the_price()
     {
         var (parts, _) = Run(ProviderKind.Gemini, """{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1,"serviceTier":"priority"}}""", false);
@@ -170,17 +197,46 @@ public class ParserTests
 
 public class RequestInfoTests
 {
+    private sealed class Segment : ReadOnlySequenceSegment<byte>
+    {
+        public Segment(byte[] bytes) => Memory = bytes;
+        public Segment Add(byte[] bytes)
+        {
+            var next = new Segment(bytes) { RunningIndex = RunningIndex + Memory.Length };
+            Next = next;
+            return next;
+        }
+    }
+
+    /// <summary>Bodies arrive in blocks, so a name or a value can lie across two of them.</summary>
+    private static ReadOnlySequence<byte> Blocks(string json, int size)
+    {
+        var blocks = Encoding.UTF8.GetBytes(json).Chunk(size).ToList();
+        if (blocks.Count == 0) return default;
+        var first = new Segment(blocks[0]);
+        var last = blocks.Skip(1).Aggregate(first, (s, b) => s.Add(b));
+        return new(first, 0, last, last.Memory.Length);
+    }
+
+    private static RequestInfo Read(string json, ProviderKind provider = ProviderKind.OpenAI, int size = 3) => RequestInfo.Read(Blocks(json, size), provider);
+
     private static string Rewrite(string json, string? model = null, bool usage = false)
     {
-        var bytes = Encoding.UTF8.GetBytes(json);
-        var parts = RequestInfo.Read(bytes, ProviderKind.OpenAI).Rewrite(bytes, model, usage);
-        return parts is null ? json : string.Concat(parts.Select(p => Encoding.UTF8.GetString(p.Span)));
+        string One(int size)
+        {
+            var body = Blocks(json, size);
+            var parts = RequestInfo.Read(body, ProviderKind.OpenAI).Rewrite(body, model, usage);
+            return parts is null ? json : Encoding.UTF8.GetString(parts.SelectMany(p => p.ToArray()).ToArray());
+        }
+        var whole = One(int.MaxValue);
+        foreach (var size in new[] { 1, 7 }) Assert.Equal(whole, One(size));
+        return whole;
     }
 
     [Fact]
     public void Finds_the_top_level_model_only()
     {
-        var info = RequestInfo.Read("""{"messages":[{"model":"no"}],"metadata":{"model":"no"},"mod\u0065l":"yes","stream":true}"""u8, ProviderKind.OpenAI);
+        var info = Read("""{"messages":[{"model":"no"}],"metadata":{"model":"no"},"mod\u0065l":"yes","stream":true}""");
         Assert.Equal(("yes", true), (info.Model, info.Stream));
     }
 
@@ -191,13 +247,29 @@ public class RequestInfoTests
     [InlineData("""{"model":"a"} x""")]
     [InlineData("")]
     public void Refuses_ambiguous_or_broken_bodies(string json) =>
-        Assert.ThrowsAny<JsonException>(() => RequestInfo.Read(Encoding.UTF8.GetBytes(json), ProviderKind.OpenAI));
+        Assert.ThrowsAny<JsonException>(() => Read(json));
 
     [Fact]
     public void Collects_models_that_can_be_billed_on_the_side()
     {
-        var info = RequestInfo.Read("""{"model":"a","tools":[{"name":"x","input_schema":{"model":"no"}},{"type":"advisor_20260301","model":"b"}],"fallbacks":[{"model":"c"}]}"""u8, ProviderKind.Anthropic);
+        var info = Read("""{"model":"a","tools":[{"name":"x","input_schema":{"model":"no"}},{"type":"advisor_20260301","model":"b"}],"fallbacks":[{"model":"c"}]}""", ProviderKind.Anthropic);
         Assert.Equal(["b", "c"], info.ExtraModels);
+
+        // A tool call of the client's own is not a tool of the provider's.
+        Assert.Empty(Read("""{"model":"a","messages":[{"content":[{"type":"tool_use","input":{"model":"no","tools":[{"model":"no"}]}}]}]}""", ProviderKind.Anthropic).ExtraModels);
+        Assert.Empty(Read("""{"model":"a","tools":[{"type":"function","parameters":{"properties":{"model":{"type":"string"}},"default":{"model":"no"}}}],"tool_choice":{"type":"image_generation"}}""").ExtraModels);
+
+        info = Read("""{"tools":[{"type":"namespace","tools":[{"type":"image_generation"}]},{"type":"function","parameters":{}},{"model":"d"}],"model":"a","input":[{"tools":[{"model":"e"}]}]}""");
+        Assert.Equal([RequestInfo.DefaultImageModel, "d", "e"], info.ExtraModels);
+        Assert.Equal((RequestInfo.DefaultImageModel, "a"), (info.ImageModel, info.Model));
+    }
+
+    [Fact]
+    public void Side_models_are_limited_in_number_and_length()
+    {
+        var many = string.Join(',', Enumerable.Range(0, 17).Select(i => $$"""{"model":"m{{i}}"}"""));
+        Assert.ThrowsAny<JsonException>(() => Read($$"""{"model":"a","tools":[{{many}}]}""", size: 4096));
+        Assert.ThrowsAny<JsonException>(() => Read($$"""{"model":"{{new string('a', 2000)}}"}""", size: 4096));
     }
 
     [Fact]
@@ -209,8 +281,10 @@ public class RequestInfoTests
     [InlineData("""{"model":"a","stream_options":{ }}""", """{"model":"a","stream_options":{"include_usage":true }}""")]
     [InlineData("""{"stream_options":{"o":{"k":1}},"model":"a"}""", """{"stream_options":{"include_usage":true,"o":{"k":1}},"model":"a"}""")]
     [InlineData("""{"model":"a","stream_options":null}""", """{"model":"a","stream_options":{"include_usage":true}}""")]
-    [InlineData("""{"model":"a","stream_options":{"include_usage":false}}""", """{"model":"a","stream_options":{"include_usage":false}}""")]
-    public void Usage_flag_is_added_only_when_the_client_left_it_out(string before, string after)
+    [InlineData("""{"model":"a","stream_options":{"include_usage":false}}""", """{"model":"a","stream_options":{"include_usage":true}}""")]
+    [InlineData("""{"stream_options":{"o":1,"include_usage": null },"model":"a"}""", """{"stream_options":{"o":1,"include_usage": true },"model":"a"}""")]
+    [InlineData("""{"model":"a","stream_options":{"include_usage":true}}""", """{"model":"a","stream_options":{"include_usage":true}}""")]
+    public void Usage_flag_is_always_on(string before, string after)
     {
         Assert.Equal(after, Rewrite(before, usage: true));
         JsonDocument.Parse(after).Dispose();

@@ -21,6 +21,12 @@ public sealed class LimitService(
     private static readonly TimeSpan GatherDelay = TimeSpan.FromMilliseconds(300);
     private const int MaxBatch = 500;
 
+    /// <summary>
+    /// <see cref="UsageRecord.HttpStatus"/> of a row that holds what one request used on a further model. It has
+    /// tokens and cost, but the request itself is counted by the row of the model that was asked for.
+    /// </summary>
+    public const int SameRequest = -1;
+
     private readonly record struct SeriesKey(int DeviceId, ProviderKind Provider, AccessMode Mode, string Model);
 
     private struct Bucket { public long Slot, NanoUsd, Tokens, Requests; }
@@ -140,13 +146,13 @@ public sealed class LimitService(
     public void Record(UsageRecord record, int? groupId)
     {
         AddToLedger(record.UserId, record.DeviceId, record.Provider, record.Mode, record.Model, record.AtUtc, record.CostUsd,
-            record.InputTokens + record.OutputTokens + record.CacheReadTokens + record.CacheWriteTokens, record.Status);
+            record.InputTokens + record.OutputTokens + record.CacheReadTokens + record.CacheWriteTokens, record.Status, record.HttpStatus);
         // Closed only when a request outlives shutdown; its row must not be lost.
         if (!_queue.Writer.TryWrite(record)) SaveAsync([record]).GetAwaiter().GetResult();
     }
 
     private void AddToLedger(int userId, int deviceId, ProviderKind provider, AccessMode mode, string model, DateTime atUtc,
-        decimal costUsd, long tokens, UsageStatus status)
+        decimal costUsd, long tokens, UsageStatus status, int httpStatus)
     {
         if (status == UsageStatus.UpstreamError && tokens == 0) return; // a failed call costs nobody anything
         var slot = atUtc.Ticks / SlotTicks;
@@ -161,7 +167,7 @@ public sealed class LimitService(
             var b = buckets[i - 1];
             b.NanoUsd += (long)decimal.Round(costUsd * 1_000_000_000m);
             b.Tokens += tokens;
-            b.Requests++;
+            if (httpStatus != SameRequest) b.Requests++;
             buckets[i - 1] = b;
         }
     }
@@ -205,11 +211,11 @@ public sealed class LimitService(
         {
             var rows = db.Usage.AsNoTracking().Where(u => u.AtUtc >= since).OrderBy(u => u.AtUtc).Select(u => new
             {
-                u.UserId, u.DeviceId, u.Provider, u.Mode, u.Model, u.AtUtc, u.CostUsd, u.Status,
+                u.UserId, u.DeviceId, u.Provider, u.Mode, u.Model, u.AtUtc, u.CostUsd, u.Status, u.HttpStatus,
                 Tokens = u.InputTokens + u.OutputTokens + u.CacheReadTokens + u.CacheWriteTokens,
             });
             await foreach (var r in rows.AsAsyncEnumerable().WithCancellation(ct))
-                AddToLedger(r.UserId, r.DeviceId, r.Provider, r.Mode, r.Model, r.AtUtc, r.CostUsd, r.Tokens, r.Status);
+                AddToLedger(r.UserId, r.DeviceId, r.Provider, r.Mode, r.Model, r.AtUtc, r.CostUsd, r.Tokens, r.Status, r.HttpStatus);
         }
         _writer = Task.Run(WriteLoopAsync, CancellationToken.None);
     }

@@ -388,9 +388,11 @@ public class GatewayTests
         Assert.Equal((2, Body, "second-key"), (good.Requests.Count, good.Requests.First().Text, good.Requests.First().Header("x-api-key")));
         Assert.All(await hub.UsageAsync(2), u => Assert.Equal(9, u.ConnectionId));
 
-        DateTime? until = null;
-        await Hub.WaitAsync(() => { using var db = hub.Db.CreateDbContext(); return (until = db.Connections.Find(1)!.CooldownUntilUtc) is not null; });
-        if (status == 429) Assert.InRange((until!.Value - DateTime.UtcNow).TotalSeconds, 100, 121);
+        // Only a refused key speaks for every model.
+        ApiConnection? stored = null;
+        await Hub.WaitAsync(() => { using var db = hub.Db.CreateDbContext(); return (stored = db.Connections.Find(1))!.LastError is not null; });
+        Assert.Equal((status == 401, status != 401), (stored!.CooldownUntilUtc is not null, stored.LastError!.Contains("claude-opus-5-6")));
+        if (status == 429) Assert.Contains("120", stored.LastError);
     }
 
     [Theory]
@@ -441,10 +443,10 @@ public class GatewayTests
         Assert.InRange(second.Headers.RetryAfter!.Delta!.Value.TotalSeconds, 80, 90);
         Assert.Single(up.Requests);
 
-        // An admin can clear the pause.
-        await Hub.WaitAsync(() => { using var db = hub.Db.CreateDbContext(); return db.Connections.Find(1)!.CooldownUntilUtc is not null; });
+        // An admin ends the pause by saving the connection.
+        await Hub.WaitAsync(() => { using var db = hub.Db.CreateDbContext(); return db.Connections.Find(1)!.LastErrorUtc is not null; });
         up.Answer = FakeUpstream.Json(Reply);
-        await hub.ChangeAsync(db => db.Connections.Find(1)!.CooldownUntilUtc = null);
+        await hub.ChangeAsync(db => db.Connections.Find(1)!.LastErrorUtc = null);
         using var third = await hub.SendAsync(Messages, Body);
         Assert.Equal(HttpStatusCode.OK, third.StatusCode);
     }
@@ -683,11 +685,11 @@ public class GatewayTests
     {
         await using var up = await FakeUpstream.StartAsync(FakeUpstream.Sse(ParserTests.AnthropicStream, 64));
         await using var hub = await Hub.StartAsync(up.Url, db => db.Users.Local.Single().MaxConcurrentRequests = 50);
-        await Task.WhenAll(Enumerable.Range(0, 300).Select(async _ =>
+        await Parallel.ForAsync(0, 300, new ParallelOptions { MaxDegreeOfParallelism = 80 }, async (_, _) =>
         {
             using var r = await hub.SendAsync(Messages, Body);
             Assert.Equal(ParserTests.AnthropicStream, await r.Content.ReadAsStringAsync());
-        }));
+        });
         var rows = await hub.UsageAsync(300);
         Assert.Equal((300, 300 * 42), (rows.Count, rows.Sum(u => u.OutputTokens)));
         await Hub.WaitAsync(() => hub.Metrics is { InFlight: 0, QueueLength: 0 });

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -26,6 +27,9 @@ internal sealed class DeviceEntry
     public required bool AllowOwnSubscription { get; init; }
 }
 
+/// <param name="Streak">Failures in a row.</param>
+internal sealed record ModelPause(long UntilTicks, int Streak);
+
 internal sealed class ConnectionEntry
 {
     public required int Id { get; init; }
@@ -41,6 +45,13 @@ internal sealed class ConnectionEntry
 
     public long CooldownUntilTicks;
     public int Failures;
+    public long LastNoteTicks;
+    /// <summary>Pauses of single models, by the name used upstream. Kept in memory only.</summary>
+    public ConcurrentDictionary<string, ModelPause> ModelPauses { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public string Upstream(string model) => ModelMap.GetValueOrDefault(model, model);
+    public long ReadyAt(string model) =>
+        Math.Max(Volatile.Read(ref CooldownUntilTicks), ModelPauses.TryGetValue(Upstream(model), out var pause) ? pause.UntilTicks : 0);
 
     public bool Serves(ProviderKind provider, string model, int? groupId) =>
         Provider == provider && (GroupId is null || GroupId == groupId) && ModelPattern.MatchesAny(Patterns, model);
@@ -50,10 +61,11 @@ internal sealed class HubCache(
     IDbContextFactory<HubDbContext> dbFactory, SecretBox secrets, ILimitService limits, GatewayWriter writer,
     TimeProvider time, ILogger<HubCache> log) : IHubCache, IHostedService
 {
-    private static readonly long LastSeenEvery = TimeSpan.FromMinutes(1).Ticks;
+    private static readonly long LastSeenEvery = TimeSpan.FromMinutes(1).Ticks, NoteEvery = TimeSpan.FromSeconds(10).Ticks;
+    private const int MaxModelPauses = 200;
 
     private readonly SemaphoreSlim _reload = new(1, 1);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, long> _lastSeen = new();
+    private readonly ConcurrentDictionary<int, long> _lastSeen = new();
     private volatile FrozenDictionary<string, DeviceEntry> _devices = FrozenDictionary<string, DeviceEntry>.Empty;
     private volatile ConnectionEntry[] _connections = [];
 
@@ -81,7 +93,11 @@ internal sealed class HubCache(
                 {
                     // The database holds the cooldown, so an admin can clear it; only the failure streak is ours.
                     entry.CooldownUntilTicks = c.CooldownUntilUtc?.Ticks ?? 0;
-                    if (entry.CooldownUntilTicks != 0 && previous.TryGetValue(c.Id, out var old)) entry.Failures = old.Failures;
+                    if (previous.TryGetValue(c.Id, out var old))
+                    {
+                        if (entry.CooldownUntilTicks != 0) entry.Failures = old.Failures;
+                        if (c.LastErrorUtc is not null) entry.ModelPauses = old.ModelPauses; // saving a connection clears this
+                    }
                     connections.Add(entry);
                 }
             _connections = [.. connections];
@@ -153,7 +169,7 @@ internal sealed class HubCache(
         var bestRank = 0;
         foreach (var c in _connections)
         {
-            if (tried.Contains(c.Id) || Volatile.Read(ref c.CooldownUntilTicks) > now || !c.Serves(provider, model, groupId)) continue;
+            if (tried.Contains(c.Id) || !c.Serves(provider, model, groupId) || c.ReadyAt(model) > now) continue;
             if (best is not null && c.Priority > best.Priority) continue;
             var rank = HashCode.Combine(affinity, c.Id);
             if (best is null || c.Priority < best.Priority || rank > bestRank) (best, bestRank) = (c, rank);
@@ -166,37 +182,83 @@ internal sealed class HubCache(
     {
         var fits = _connections.Where(c => c.Serves(provider, model, groupId)).ToList();
         if (fits.Count == 0) return null;
-        var wait = fits.Min(c => Volatile.Read(ref c.CooldownUntilTicks)) - time.GetUtcNow().UtcTicks;
+        var wait = fits.Min(c => c.ReadyAt(model)) - time.GetUtcNow().UtcTicks;
         return TimeSpan.FromTicks(Math.Max(0, wait));
     }
 
-    public void Succeeded(ConnectionEntry c)
+    /// <param name="answered">False when the provider answered but refused this request, which says nothing about the model.</param>
+    public void Succeeded(ConnectionEntry c, string model, bool answered)
     {
+        if (answered && !c.ModelPauses.IsEmpty) c.ModelPauses.TryRemove(c.Upstream(model), out _);
         if (Interlocked.Exchange(ref c.Failures, 0) == 0) return;
         Volatile.Write(ref c.CooldownUntilTicks, 0);
         writer.Post(db => db.Connections.Where(x => x.Id == c.Id).ExecuteUpdateAsync(s => s.SetProperty(x => x.CooldownUntilUtc, (DateTime?)null)));
     }
 
-    /// <param name="status">Null when no answer came at all.</param>
+    /// <summary>The key, the account or the way there is at fault: no model works on this connection.</summary>
+    /// <param name="status">401, 402, or null when no connection was made.</param>
     /// <param name="reason">Shown to admins. Must not contain anything the provider or client sent.</param>
-    public void Failed(ConnectionEntry c, int? status, TimeSpan? retryAfter, string reason)
+    public void Pause(ConnectionEntry c, int? status, string reason)
     {
         var now = time.GetUtcNow().UtcDateTime;
         if (Volatile.Read(ref c.CooldownUntilTicks) > now.Ticks) return; // a parallel request already reported it
         var streak = Interlocked.Increment(ref c.Failures);
         var pause = status switch
         {
-            429 => retryAfter ?? TimeSpan.FromSeconds(30),
             401 => TimeSpan.FromMinutes(5),
             402 => TimeSpan.FromMinutes(10),
-            403 => TimeSpan.FromSeconds(60),
-            _ => TimeSpan.FromSeconds(Math.Min(60, 5 << Math.Min(streak - 1, 4))), // passing trouble: 5s, 10s, 20s ...
+            _ => Backoff(streak),
         };
-        pause = TimeSpan.FromSeconds(Math.Clamp(pause.TotalSeconds, 1, 24 * 3600));
         var until = now + pause;
         Volatile.Write(ref c.CooldownUntilTicks, until.Ticks);
         log.LogWarning("Connection {Id} pauses for {Seconds}s after status {Status}", c.Id, (int)pause.TotalSeconds, status);
         SaveError(c.Id, until, reason);
+    }
+
+    /// <summary>Only this model is left out on this connection.</summary>
+    /// <param name="status">Null when the connection broke before an answer.</param>
+    public void PauseModel(ConnectionEntry c, string model, int? status, TimeSpan? retryAfter, string reason)
+    {
+        var now = time.GetUtcNow().UtcTicks;
+        var name = c.Upstream(model);
+        var last = c.ModelPauses.GetValueOrDefault(name);
+        if (last?.UntilTicks > now) return;
+        if (last is null && c.ModelPauses.Count >= MaxModelPauses)
+        {
+            foreach (var (key, old) in c.ModelPauses) if (old.UntilTicks <= now) c.ModelPauses.TryRemove(key, out _);
+            if (c.ModelPauses.Count >= MaxModelPauses) return;
+        }
+        var streak = (last?.Streak ?? 0) + 1;
+        var pause = status switch
+        {
+            429 => retryAfter ?? TimeSpan.FromSeconds(30),
+            403 => TimeSpan.FromSeconds(60),
+            _ => Backoff(streak),
+        };
+        pause = TimeSpan.FromSeconds(Math.Clamp(pause.TotalSeconds, 1, 24 * 3600));
+        c.ModelPauses[name] = new(now + pause.Ticks, streak);
+        log.LogWarning("Connection {Id} leaves out one model for {Seconds}s after status {Status}", c.Id, (int)pause.TotalSeconds, status);
+        SaveNote(c.Id, $"{reason}. {About(name)} تا {GatewayErrors.Seconds(pause)} ثانیه از این اتصال استفاده نمی‌کند؛ بقیهٔ مدل‌ها کار می‌کنند.");
+    }
+
+    /// <summary>For the admin only: a failure that may as well be the request's own fault.</summary>
+    public void Note(ConnectionEntry c, string model, string reason)
+    {
+        var now = time.GetUtcNow().UtcTicks;
+        var last = Volatile.Read(ref c.LastNoteTicks);
+        if (now - last < NoteEvery || Interlocked.CompareExchange(ref c.LastNoteTicks, now, last) != last) return;
+        SaveNote(c.Id, $"{reason}. {About(c.Upstream(model))}؛ اتصال کنار گذاشته نشد.");
+    }
+
+    private static TimeSpan Backoff(int streak) => TimeSpan.FromSeconds(Math.Min(60, 5 << Math.Min(streak - 1, 4))); // 5s, 10s, 20s ...
+
+    /// <summary>The name comes from the caller, so it is shown only when it looks like one.</summary>
+    private static string About(string model) => model.Length <= 100 && GatewayHandler.IsPlainPath(model) ? "مدل " + model : "یک مدل";
+
+    private void SaveNote(int id, string text)
+    {
+        var now = time.GetUtcNow().UtcDateTime;
+        writer.Post(db => db.Connections.Where(x => x.Id == id).ExecuteUpdateAsync(s => s.SetProperty(x => x.LastError, text).SetProperty(x => x.LastErrorUtc, now)));
     }
 
     private void SaveError(int id, DateTime? cooldownUntil, string reason)

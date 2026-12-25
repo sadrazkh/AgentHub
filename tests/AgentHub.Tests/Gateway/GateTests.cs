@@ -3,6 +3,46 @@ using AgentHub.Web.Gateway;
 
 namespace AgentHub.Tests.Gateway;
 
+public class AdmissionTests
+{
+    private const int Block = 1024 * 1024;
+
+    private static int Fill(Admission.Ticket t)
+    {
+        var n = 0;
+        while (t.TryTake(Block)) n++;
+        return n;
+    }
+
+    [Fact]
+    public void However_many_are_greedy_a_newcomer_finds_room()
+    {
+        var admission = new Admission();
+        Assert.Equal(192, Fill(admission.Enter(1, 1)!));
+        Assert.Equal(96, Fill(admission.Enter(2, 1)!));
+        Assert.Equal(48, Fill(admission.Enter(3, 1)!));
+        for (var user = 4; user < 100; user++) admission.Enter(user, 1)!.TryTake(64 * 1024);
+        Assert.True(admission.Enter(100, 1)!.TryTake(64 * 1024));
+        Assert.InRange(admission.BytesInUse, 0, Admission.MaxBytes);
+    }
+
+    [Fact]
+    public void Everything_is_given_back()
+    {
+        var admission = new Admission();
+        var open = Enumerable.Range(0, 2 + Admission.MaxWaiting).Select(_ => admission.Enter(1, 2)!).ToList();
+        Assert.Null(admission.Enter(1, 2));
+        Assert.NotNull(admission.Enter(2, 2));
+        Assert.True(open[0].TryTake(Block));
+        open[0].Dispose();
+        open[0].Dispose(); // twice does not free two
+        Assert.NotNull(admission.Enter(1, 2));
+        Assert.Null(admission.Enter(1, 2));
+        open[0].Give(Block); // a sender that finished late
+        Assert.Equal(0, admission.BytesInUse);
+    }
+}
+
 public class GateTests
 {
     private readonly FakeSettings _settings = new();

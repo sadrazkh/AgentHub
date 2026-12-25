@@ -3,7 +3,7 @@ using AgentHub.Core.Workspaces;
 
 namespace AgentHub.Runner;
 
-public sealed class WorkspaceManager(IDocker docker, IHostProbe host, IHomeStore homes, RunnerOptions options, ILogger<WorkspaceManager> log)
+public sealed class WorkspaceManager(IDocker docker, IHostProbe host, IHomeStore homes, HomeSizes sizes, RunnerOptions options, ILogger<WorkspaceManager> log)
 {
     private static readonly TimeSpan PairingTimeout = TimeSpan.FromSeconds(30);
 
@@ -24,7 +24,7 @@ public sealed class WorkspaceManager(IDocker docker, IHostProbe host, IHomeStore
     public async Task<WorkspaceStatus> GetAsync(string username, CancellationToken ct) =>
         await docker.FindWorkspaceAsync(username, ct) is { } container
             ? await StatusAsync(container, ct)
-            : new WorkspaceStatus(username, "missing", null, null, null);
+            : new WorkspaceStatus(username, "missing", null, null, null, sizes.Of(username));
 
     public Task<WorkspaceStatus> EnsureAsync(string username, WorkspaceSpec spec, CancellationToken ct) => LockedAsync(username, async () =>
     {
@@ -59,6 +59,7 @@ public sealed class WorkspaceManager(IDocker docker, IHostProbe host, IHomeStore
             using (var account = HomeFiles.Account(spec.LinuxUid)) await docker.CopyIntoAsync(id, "/var/lib", account, ct);
             using (var key = HomeFiles.Key(spec.LinuxUid, spec.DeviceKey)) await docker.CopyIntoAsync(id, WorkspaceContainer.Home, key, ct);
             await docker.StartAsync(id, ct);
+            sizes.MeasureSoon(username);
             log.LogInformation("Workspace {Username} started ({Action}).", username, same ? "same container" : "new container");
         }
         finally
@@ -72,6 +73,7 @@ public sealed class WorkspaceManager(IDocker docker, IHostProbe host, IHomeStore
     {
         var container = await docker.FindWorkspaceAsync(username, ct) ?? throw NotFound();
         if (container.IsRunning) await docker.StopAsync(container.Id, StopTimeout, ct);
+        sizes.MeasureSoon(username);
         return true;
     }, ct);
 
@@ -173,7 +175,8 @@ public sealed class WorkspaceManager(IDocker docker, IHostProbe host, IHomeStore
         double? percent = usage?.CpuCores is { } cores && container.CpuLimit > 0
             ? Math.Round(Math.Clamp(cores / container.CpuLimit * 100, 0, 100), 1)
             : null;
-        return new WorkspaceStatus(container.Username, State(container), container.IsRunning ? container.StartedAtUtc : null, percent, usage?.Usage.MemoryMb);
+        return new WorkspaceStatus(container.Username, State(container), container.IsRunning ? container.StartedAtUtc : null, percent, usage?.Usage.MemoryMb,
+            sizes.Of(container.Username));
     }
 
     // "unhealthy" stays "running": the container is up, and only a person or the hub decides to stop it.

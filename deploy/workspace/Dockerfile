@@ -53,7 +53,8 @@ RUN case "$(dpkg --print-architecture)" in \
 COPY etc/ /etc/
 COPY entrypoint.sh /usr/local/bin/agenthub-entrypoint
 COPY seed-home.py /usr/local/lib/agenthub/seed-home.py
-RUN chmod 755 /usr/local/bin/agenthub-entrypoint && chmod -R go-w,a+rX /etc/t3code /etc/codex /etc/profile.d /usr/local/lib/agenthub \
+RUN chmod 755 /etc /usr/local/bin/agenthub-entrypoint \
+ && chmod -R go-w,a+rX /etc/gitconfig /etc/t3code /etc/codex /etc/profile.d /usr/local/lib/agenthub \
  && HOME=/tmp/home t3 policy check /etc/t3code/policy.json && rm -rf /tmp/home \
  && printf '\n[ -r /etc/profile.d/agenthub.sh ] && . /etc/profile.d/agenthub.sh\n' >> /etc/bash.bashrc
 

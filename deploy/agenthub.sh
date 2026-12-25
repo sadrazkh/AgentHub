@@ -7,6 +7,7 @@ ROOT="$(dirname -- "$DEPLOY")"
 ENV_FILE="$DEPLOY/.env"
 MOVED_FILE="$DEPLOY/MOVED"
 HUB_UID=1654 # user of the .NET images
+FIREWALL_UNIT="${AGENTHUB_UNIT_DIR:-/etc/systemd/system}/agenthub-firewall.service"
 CIPHER=(-aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -salt)
 
 YES=0
@@ -26,6 +27,7 @@ Usage: agenthub.sh COMMAND
   install [--portal-host NAME] [--work-host NAME] [--data-dir PATH]
   status
   start | stop
+  firewall                       apply the network rules for workspaces again, as 'start' does
   build                          build the images without restarting anything
   update [--no-pull] [--no-backup]
   backup [FILE] [--online] [--keep N]
@@ -95,6 +97,9 @@ check_docker() {
   version="$(docker version --format '{{.Server.Version}}' 2>/dev/null)" || die "Docker does not answer. Is it running?"
   [ "${version%%.*}" -ge 25 ] 2>/dev/null || die "Docker 25 or newer is needed (found $version)"
   docker compose version >/dev/null 2>&1 || die "the Docker Compose plugin is missing"
+  case "$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)" in
+    /var/snap/*) die "Docker from snap cannot read $DEPLOY. Remove it and install Docker's own packages: https://docs.docker.com/engine/install/" ;;
+  esac
 }
 
 workspace_ids() { docker ps -q --filter label=agenthub.workspace; }
@@ -124,6 +129,9 @@ stop_everything() {
 }
 
 start_everything() {
+  # A clone made under a strict umask: Caddy may not read files of another owner.
+  chmod a+r "$DEPLOY/Caddyfile"
+  apply_firewall && install_firewall_unit || true
   compose up -d --no-build
   wait_healthy
   # Only the ones this run stopped; the hub starts the others when their user comes back.
@@ -131,6 +139,105 @@ start_everything() {
     docker start "${STOPPED_WORKSPACES[@]}" >/dev/null || warn "some workspaces did not start; the hub starts them on demand"
     STOPPED_WORKSPACES=()
   fi
+}
+
+# --- what workspaces may reach ------------------------------------------------------------------
+#
+# Agents run whatever a web page or a package talks them into, so a workspace gets the internet and the hub, but not the
+# cloud's metadata service (it hands out credentials), this server's own services, or its private network. The hub is on
+# the workspace's own bridge. DNS stays open everywhere: Docker asks the server's resolver from inside the container's
+# network, and that resolver often has a private or link-local address. Workspace networks have no IPv6.
+
+METADATA_NETS="169.254.0.0/16 168.63.129.16/32 100.100.100.200/32" # the last two: Azure and Alibaba
+PRIVATE_NETS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10"
+
+subnet_ok() { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$ ]]; }
+
+firewall_rules() { # POOL [ALLOWED_NET...]
+  local pool="$1" net
+  shift
+  # Naming a chain here empties it, and COMMIT replaces everything at once.
+  cat <<EOF
+*filter
+:AGENTHUB-FORWARD - [0:0]
+:AGENTHUB-INPUT - [0:0]
+-A AGENTHUB-FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A AGENTHUB-FORWARD -d $pool -j RETURN
+-A AGENTHUB-FORWARD -p udp --dport 53 -j RETURN
+-A AGENTHUB-FORWARD -p tcp --dport 53 -j RETURN
+-A AGENTHUB-FORWARD -p tcp -m conntrack --ctstate DNAT --ctorigdstport 80 -j RETURN
+-A AGENTHUB-FORWARD -p tcp -m conntrack --ctstate DNAT --ctorigdstport 443 -j RETURN
+-A AGENTHUB-FORWARD -p udp -m conntrack --ctstate DNAT --ctorigdstport 443 -j RETURN
+-A AGENTHUB-FORWARD -m conntrack --ctstate DNAT -j REJECT
+EOF
+  for net in $METADATA_NETS; do printf -- '-A AGENTHUB-FORWARD -d %s -j REJECT\n' "$net"; done
+  for net in "$@"; do printf -- '-A AGENTHUB-FORWARD -d %s -j RETURN\n' "$net"; done
+  for net in $PRIVATE_NETS; do printf -- '-A AGENTHUB-FORWARD -d %s -j REJECT\n' "$net"; done
+  # Ports 80 and 443 here too: depending on its version, Docker passes them to Caddy through a process on the host.
+  cat <<'EOF'
+-A AGENTHUB-INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN
+-A AGENTHUB-INPUT -p udp --dport 53 -j RETURN
+-A AGENTHUB-INPUT -p tcp --dport 53 -j RETURN
+-A AGENTHUB-INPUT -p tcp --dport 80 -j RETURN
+-A AGENTHUB-INPUT -p tcp --dport 443 -j RETURN
+-A AGENTHUB-INPUT -p udp --dport 443 -j RETURN
+-A AGENTHUB-INPUT -j REJECT
+COMMIT
+EOF
+}
+
+# Safe to repeat. Touches nothing but its own two chains and one jump to each.
+apply_firewall() {
+  local PATH="$PATH:/usr/sbin:/sbin" pool net allowed=() valid=() parent=FORWARD
+  local open="workspaces can reach this server's own services, its private network and the cloud's metadata service (169.254.169.254)"
+  pool="$(env_get WORKSPACE_SUBNET_POOL)"
+  pool="${pool:-10.213.0.0/16}"
+  subnet_ok "$pool" || { warn "WORKSPACE_SUBNET_POOL=$pool is not a subnet; $open"; return 1; }
+  net="$(env_get WORKSPACE_ALLOWED_PRIVATE_NETS)"
+  read -r -a allowed <<<"${net//,/ }" || true
+  for net in ${allowed[@]+"${allowed[@]}"}; do
+    if subnet_ok "$net"; then valid+=("$net"); else warn "WORKSPACE_ALLOWED_PRIVATE_NETS: '$net' is not a subnet such as 192.168.1.0/24, skipped"; fi
+  done
+  command -v iptables >/dev/null 2>&1 || { warn "iptables is not installed; $open"; return 1; }
+  firewall_rules "$pool" ${valid[@]+"${valid[@]}"} | iptables-restore -w --noflush || { warn "iptables refused the rules; $open"; return 1; }
+  # Docker keeps what is in DOCKER-USER. It has no such chain when it works with nftables; a refusal counts from anywhere then.
+  if iptables -w -n -L DOCKER-USER >/dev/null 2>&1; then parent=DOCKER-USER; fi
+  hook_chain "$parent" "$pool" AGENTHUB-FORWARD && hook_chain INPUT "$pool" AGENTHUB-INPUT || { warn "iptables refused the rules; $open"; return 1; }
+}
+
+# Only what comes from a Docker network (br-...), so a real network that uses the same addresses is not locked out.
+hook_chain() { # PARENT POOL CHAIN
+  iptables -w -C "$1" -i br-+ -s "$2" -j "$3" 2>/dev/null || iptables -w -I "$1" 1 -i br-+ -s "$2" -j "$3"
+}
+
+# The rules are gone after a reboot, so systemd applies them each time Docker starts.
+install_firewall_unit() {
+  local text
+  if [ ! -d "${AGENTHUB_SYSTEMD_RUN:-/run/systemd/system}" ]; then
+    warn "no systemd here: after a reboot, run '$DEPLOY/agenthub.sh firewall', or workspaces can reach this server's own services"
+    return 0
+  fi
+  text="[Unit]
+Description=AgentHub network rules for workspaces
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$DEPLOY/agenthub.sh firewall
+
+[Install]
+WantedBy=docker.service"
+  [ "$(cat "$FIREWALL_UNIT" 2>/dev/null)" != "$text" ] || return 0
+  { printf '%s\n' "$text" >"$FIREWALL_UNIT" && systemctl daemon-reload && systemctl enable "$(basename -- "$FIREWALL_UNIT")" >/dev/null 2>&1; } ||
+    warn "could not set up $FIREWALL_UNIT: the network rules are gone after a reboot until 'agenthub.sh firewall' runs"
+}
+
+cmd_firewall() {
+  need_root
+  need_installed
+  apply_firewall || exit 1
 }
 
 # --- install, start, update ---------------------------------------------------------------------
@@ -155,7 +262,7 @@ cmd_install() {
     esac
   done
   need_root
-  [ ! -f "$ENV_FILE" ] || die "already installed ($ENV_FILE exists). Use 'update' or 'start'."
+  [ ! -f "$ENV_FILE" ] || die "already installed ($ENV_FILE exists). Use 'update' or 'start'; 'start' also finishes an installation that stopped half-way."
   check_docker
   need openssl
   [ -n "$portal" ] || portal="$(ask_host 'Panel address, such as hub.example.com')"
@@ -188,9 +295,17 @@ EOF
   cmd_build
   step "Starting"
   start_everything
+  finish_install
+}
+
+# The first start creates the user "admin". `start` ends up here too when `install` failed after writing .env.
+finish_install() {
+  local password portal code=0
+  password="$(env_get BOOTSTRAP_ADMIN_PASSWORD)"
+  portal="$(env_get PORTAL_HOST)"
   # Only an empty database reads it. The hub is recreated so it does not stay in the container's environment either.
   env_set BOOTSTRAP_ADMIN_PASSWORD ""
-  start_everything
+  (compose up -d --no-build && wait_healthy) || code=$?
 
   say ""
   say "AgentHub is running."
@@ -198,8 +313,9 @@ EOF
   say "  User:      admin"
   say "  Password:  $password     (shown only now; the panel asks for a new one)"
   say ""
-  say "Both names must have a DNS A record for this server: $portal, $work"
+  say "Both names must have a DNS A record for this server: $portal, $(env_get WORK_HOST)"
   say "Make a backup and keep its passphrase elsewhere: $DEPLOY/agenthub.sh backup"
+  [ "$code" = 0 ] || die "the hub did not come back after that. See: docker logs agenthub-hub"
 }
 
 make_data_dirs() {
@@ -210,6 +326,7 @@ make_data_dirs() {
 
 cmd_build() {
   need_installed
+  docker buildx version >/dev/null 2>&1 || die "the Docker Buildx plugin is missing (package docker-buildx-plugin, or docker-buildx from Ubuntu)"
   step "Building the images (the first time takes several minutes)"
   compose --profile build build "$@"
 }
@@ -226,7 +343,7 @@ cmd_start() {
   check_docker
   docker image inspect agenthub-hub agenthub-runner agenthub-workspace >/dev/null 2>&1 || cmd_build
   start_everything
-  say "Running: https://$(env_get PORTAL_HOST)"
+  if [ -n "$(env_get BOOTSTRAP_ADMIN_PASSWORD)" ]; then finish_install; else say "Running: https://$(env_get PORTAL_HOST)"; fi
 }
 
 cmd_stop() {
@@ -275,6 +392,7 @@ cmd_update() {
   fi
   # --pull also brings the security fixes of the base images.
   cmd_build --pull
+  compose pull --quiet caddy
   confirm "Restart now? Running tasks in workspaces stop."
   stop_everything
   STOPPED_WORKSPACES=() # they still have the old image; the hub replaces them when their user comes back
@@ -591,7 +709,8 @@ EOF
   remote_agenthub() { remote "cd / && $remote_sudo $(printf '%q ' "$DEPLOY/agenthub.sh" "$@")"; }
   copy() {
     local code=0
-    "${rsync_base[@]}" '--exclude=/deploy/data*' '--exclude=/deploy/.env.before-*' --exclude=/deploy/MOVED "$ROOT/" "$target:$ROOT/" || die "copying failed (rsync $?)"
+    # The data has its own copy below, also when --data-dir is somewhere inside $ROOT.
+    "${rsync_base[@]}" '--exclude=/deploy/data*' "--exclude=${data#"$ROOT"}" '--exclude=/deploy/.env.before-*' --exclude=/deploy/MOVED "$ROOT/" "$target:$ROOT/" || die "copying failed (rsync $?)"
     "${rsync_base[@]}" "$data/" "$target:$data/" || code=$?
     # 24: files disappeared while copying, normal as long as people are working.
     [ "$code" = 0 ] || { [ "$code" = 24 ] && [ "$1" = live ]; } || die "copying failed (rsync $code)"
@@ -659,7 +778,7 @@ main() {
   trap cleanup EXIT
   trap 'exit 130' INT TERM HUP
   case "$command" in
-    install | status | start | stop | build | update | backup | verify | restore | move) "cmd_$command" ${arguments[@]+"${arguments[@]}"} ;;
+    install | status | start | stop | firewall | build | update | backup | verify | restore | move) "cmd_$command" ${arguments[@]+"${arguments[@]}"} ;;
     help | -h | --help) usage ;;
     *) usage >&2; exit 2 ;;
   esac

@@ -20,7 +20,8 @@ public class ManagerTests
     private readonly FakeHomes _homes = new();
     private readonly RunnerOptions _options = new() { Token = "test-token", HostWorkspacesDir = "/srv/data/workspaces" };
 
-    private WorkspaceManager Manager() => new(_docker, _host, _homes, _options, NullLogger<WorkspaceManager>.Instance);
+    private WorkspaceManager Manager(HomeSizes? sizes = null) => new(_docker, _host, _homes,
+        sizes ?? new HomeSizes(_options, new FakeMeter(), TimeProvider.System, NullLogger<HomeSizes>.Instance), _options, NullLogger<WorkspaceManager>.Instance);
     private static CancellationToken None => CancellationToken.None;
 
     [Fact]
@@ -147,6 +148,31 @@ public class ManagerTests
         c.Usage = new ContainerUsage(DateTime.UnixEpoch.AddSeconds(10), 10_000_000_000, 600); // one core of two
         var status = await other.GetAsync("sara", None);
         Assert.Equal((50, 600), (status.CpuPercent, status.MemoryUsedMb));
+    }
+
+    [Fact]
+    public async Task Status_carries_the_last_measured_size_and_a_stop_plans_a_new_one()
+    {
+        using var data = new TempWorkspaces("sara");
+        var (meter, clock) = (new FakeMeter(), new ManualClock());
+        var sizes = new HomeSizes(new RunnerOptions { WorkspacesDir = data.Path }, meter, clock, NullLogger<HomeSizes>.Instance);
+        var manager = Manager(sizes);
+        await manager.EnsureAsync("sara", Spec, None);
+        Assert.Null((await manager.GetAsync("sara", None)).DiskUsedMb);
+
+        clock.Now += HomeSizes.Settle;
+        await sizes.MeasureDueAsync(None);
+        Assert.Equal(100, (await manager.GetAsync("sara", None)).DiskUsedMb);
+        Assert.Equal(100, (await manager.ListAsync(None)).Single().DiskUsedMb);
+        Assert.Single(meter.Measured); // the status calls above measured nothing
+
+        await manager.StopAsync("sara", None);
+        clock.Now += HomeSizes.Settle;
+        await sizes.MeasureDueAsync(None);
+        Assert.Equal(2, meter.Measured.Count);
+        Assert.Equal("stopped", (await manager.GetAsync("sara", None)).State);
+        await manager.RemoveAsync("sara", None);
+        Assert.Equal(100, (await manager.GetAsync("sara", None)).DiskUsedMb); // the files are still there
     }
 
     [Fact]

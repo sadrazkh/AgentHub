@@ -82,21 +82,78 @@ public sealed class WorkHostTests(HubFixture hub)
     public async Task A_ticket_works_once_and_for_a_minute()
     {
         var (client, _, _) = await hub.SignedInUserAsync(workspace: true);
-        var url = (await client.OkAsync(Post, "/api/workspace/open")).GetProperty("url").GetString()!;
-        using var first = await hub.Client().PageAsync(url);
+        var url = await client.TicketUrlAsync();
+        using var first = await client.PageAsync(url);
         Assert.Contains("ah_work=", Assert.Single(first.Headers.GetValues("Set-Cookie")));
-        using var second = await hub.Client().PageAsync(url);
+        using var second = await client.PageAsync(url);
         Assert.False(second.Headers.Contains("Set-Cookie"));
 
         var clock = new Clock();
         var tickets = new WorkTickets(clock);
         var session = new HubSession(1, "s", "x");
-        var (early, late) = (tickets.Issue(session), tickets.Issue(session));
+        var (early, late) = (tickets.Issue(session, "state"), tickets.Issue(session, "state"));
         clock.Now += TimeSpan.FromSeconds(59);
-        Assert.Equal(session, tickets.Redeem(early));
-        Assert.Null(tickets.Redeem(early));
+        Assert.Equal(session, tickets.Redeem(early, "state"));
+        Assert.Null(tickets.Redeem(early, "state"));
         clock.Now += TimeSpan.FromSeconds(1);
-        Assert.Null(tickets.Redeem(late));
+        Assert.Null(tickets.Redeem(late, "state"));
+    }
+
+    /// <summary>Otherwise the colleague would type into, and upload to, the sender's workspace.</summary>
+    [Fact]
+    public async Task A_ticket_sent_to_a_colleague_changes_nothing_there()
+    {
+        var (sender, _, senderName) = await hub.SignedInUserAsync(workspace: true);
+        var (colleague, _, name) = await hub.SignedInUserAsync(workspace: true);
+        await sender.OpenWorkspaceAsync();
+        await colleague.OpenWorkspaceAsync(); // has a state cookie of their own
+        using (var page = await colleague.PageAsync(await sender.TicketUrlAsync())) Assert.False(page.Headers.Contains("Set-Cookie"));
+        Assert.Equal(name, (await EchoAsync(colleague, "/")).User);
+        using (var page = await hub.Client().PageAsync(await sender.TicketUrlAsync())) Assert.False(page.Headers.Contains("Set-Cookie"));
+        Assert.Equal(senderName, (await EchoAsync(sender, "/")).User);
+
+        await sender.FailsAsync(400, "invalid_state", Post, "/api/workspace/open?state=short");
+        await sender.FailsAsync(400, "invalid_state", Post, "/api/workspace/open?state=" + new string('a', 42) + "%26");
+    }
+
+    [Fact]
+    public async Task Two_tabs_opened_together_both_work()
+    {
+        var (client, _, _) = await hub.SignedInUserAsync(workspace: true);
+        var (a, b) = (await client.TicketUrlAsync(), await client.TicketUrlAsync());
+        foreach (var url in new[] { a, b })
+        {
+            using var page = await client.PageAsync(url);
+            Assert.Contains("ah_work=", Assert.Single(page.Headers.GetValues("Set-Cookie")));
+        }
+    }
+
+    [Fact]
+    public async Task A_workspace_cannot_leave_a_service_worker_on_the_shared_origin()
+    {
+        var (client, _, _) = await hub.SignedInUserAsync(workspace: true);
+        await client.OpenWorkspaceAsync();
+        using var script = await client.SendAsync(Get, Work + "/sw.js", edit: r => r.Headers.Add("Service-Worker", "script"));
+        Assert.Equal(HttpStatusCode.Forbidden, script.StatusCode);
+    }
+
+    [Fact]
+    public async Task Open_sockets_do_not_hold_up_a_restart()
+    {
+        var app = hub.Create(Path.Combine(hub.DataDir, "stop"));
+        var client = hub.Client(app);
+        await client.LoginAsync("admin", HubFixture.AdminPassword);
+        await client.OkAsync(Post, "/api/auth/password", new { current = HubFixture.AdminPassword, next = HubFixture.Password });
+        var id = (await client.GetAsync("/api/auth/me")).GetProperty("id").GetInt32();
+        await client.OkAsync(HttpMethod.Put, $"/api/users/{id}/workspace", new { enabled = true, cpuLimit = 1, memoryMb = 1024 });
+        await client.OpenWorkspaceAsync();
+        using var socket = new ClientWebSocket();
+        await socket.ConnectAsync(new Uri("ws://code.test/ws"), client.Invoker, default);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await app.DisposeAsync();
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(8), $"took {watch.Elapsed}");
+        hub.Runner.States.TryRemove("admin", out _);
+        hub.Runner.Starts.TryRemove("admin", out _);
     }
 
     private sealed class Clock : TimeProvider
@@ -145,6 +202,9 @@ public sealed class WorkHostTests(HubFixture hub)
         var connections = hub.Get<OpenConnections>();
         Assert.Equal(1, connections.Count(id));
         Assert.NotNull(hub.Get<IActivityTracker>().LastActivityUtc(id));
+        var touched = hub.Get<IActivityTracker>().LastActivityUtc(id);
+        await Task.Delay(30);
+        Assert.Equal(touched, hub.Get<IActivityTracker>().LastActivityUtc(id)); // an open tab alone is not activity
         await connections.CloseInvalidAsync(default);
         Assert.Equal(1, connections.Count(id)); // valid ones stay
 
@@ -184,7 +244,7 @@ public sealed class WorkHostTests(HubFixture hub)
     {
         var (client, _, name) = await hub.SignedInUserAsync(workspace: true);
         hub.Runner.SlowStart[name] = TimeSpan.FromSeconds(5);
-        var url = (await client.OkAsync(Post, "/api/workspace/open")).GetProperty("url").GetString()!;
+        var url = await client.TicketUrlAsync();
         (await client.PageAsync(url)).Dispose();
         HttpResponseMessage page;
         var waits = 0;
@@ -205,7 +265,7 @@ public sealed class WorkHostTests(HubFixture hub)
     {
         var (client, _, name) = await hub.SignedInUserAsync(workspace: true);
         hub.Runner.PairLater[name] = 2;
-        (await client.PageAsync((await client.OkAsync(Post, "/api/workspace/open")).GetProperty("url").GetString()!)).Dispose();
+        (await client.PageAsync(await client.TicketUrlAsync())).Dispose();
         using var first = await client.PageAsync(Work + "/__hub/enter");
         Assert.Equal(HttpStatusCode.OK, first.StatusCode);
         using var second = await client.PageAsync(Work + "/__hub/enter");
@@ -240,7 +300,7 @@ public sealed class WorkHostTests(HubFixture hub)
         var (client, _, name) = await hub.SignedInUserAsync(workspace: true);
         hub.Runner.FailStartWith[name] = "host_full";
         await client.FailsAsync(409, "host_full", Post, "/api/workspace/start");
-        var url = (await client.OkAsync(Post, "/api/workspace/open")).GetProperty("url").GetString()!;
+        var url = await client.TicketUrlAsync();
         (await client.PageAsync(url)).Dispose();
         using (var error = await client.PageAsync(Work + "/__hub/enter"))
         {
@@ -324,7 +384,7 @@ public sealed class WorkHostTests(HubFixture hub)
         await client.OkAsync(Post, "/api/auth/password", new { current = HubFixture.AdminPassword, next = HubFixture.Password });
         var id = (await client.GetAsync("/api/auth/me")).GetProperty("id").GetInt32();
         await client.OkAsync(HttpMethod.Put, $"/api/users/{id}/workspace", new { enabled = true, cpuLimit = 1, memoryMb = 1024 });
-        (await client.PageAsync((await client.OkAsync(Post, "/api/workspace/open")).GetProperty("url").GetString()!)).Dispose();
+        (await client.PageAsync(await client.TicketUrlAsync())).Dispose();
 
         using (var poll = await client.SendAsync(Get, Work + "/poll"))
             Assert.Equal(HttpStatusCode.ServiceUnavailable, poll.StatusCode);

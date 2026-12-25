@@ -21,7 +21,7 @@ public sealed class LoginLimiter : IDisposable
         return lease.IsAcquired;
     }
 
-    private static string Key(IPAddress? address)
+    public static string Key(IPAddress? address)
     {
         if (address is null) return "";
         if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();

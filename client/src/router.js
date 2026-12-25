@@ -10,6 +10,7 @@ export const router = createRouter({
   routes: [
     { path: '/login', component: () => import('./views/Login.vue'), meta: { title: 'ورود', bare: true, open: true } },
     { path: '/password', component: () => import('./views/Password.vue'), meta: { title: 'تغییر رمز' } },
+    { path: '/open', component: () => import('./views/Open.vue'), meta: { title: 'فضای کاری', bare: true } },
     { path: '/', component: () => import('./views/Home.vue'), meta: { title: 'فضای من' } },
     admin('', 'نمای کلی', () => import('./views/admin/Dashboard.vue')),
     admin('/usage', 'گزارش مصرف', () => import('./views/admin/Usage.vue')),

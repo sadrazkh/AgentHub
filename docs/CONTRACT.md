@@ -54,10 +54,17 @@ Hub key: ApiPool accepts it in `Authorization: Bearer`, `x-api-key`, `x-goog-api
 OwnSubscription accepts it ONLY in `X-AgentHub-Key` (removed before forwarding). A caller's credential
 header is never forwarded in ApiPool mode, and a hub key is never sent upstream.
 
-Order: key -> user/device active and mode allowed -> body model -> limits -> per-user slot -> global slot ->
-connection choice -> stream through -> record usage. Any body field or `anthropic-*` header not understood is passed on unchanged.
+Order: key -> user/device active and mode allowed -> admission (open requests per user, 384 MB of bodies hub-wide) ->
+body -> limits for every model it names, tools included -> per-user slot -> global slot -> device and limits again -> connection choice -> stream through -> record usage. Any body field or `anthropic-*` header not understood is passed on unchanged, but
+duplicate or oddly cased `model`, `stream`, `stream_options` and `background` are refused, streamed chat completions always ask for
+usage, and from a Gemini query only `alt` is kept. When the client leaves, the hub reads on for at most 3 s to learn the real usage.
 Failover to the next connection only before response headers are sent, on connect error, 401/403, 408, 429, 5xx
 (429 honours `retry-after` as the cooldown). OwnSubscription never fails over.
+Pauses: 401, 402 (also Anthropic's "credit balance is too low" and Gemini's `API_KEY_INVALID`, both sent as 400) and failed
+DNS/connect/TLS pause the connection. Everything else pauses only that model there, and 403, 408 and 5xx only when another connection
+answered the same request; these pauses are in memory and `lastError` names the model.
+Own refusals: `hub_busy` 503, `too_many_requests` and `queue_timeout` 429 (retryable), `request_not_sendable`, `model_mismatch`,
+`invalid_body`, `background_not_supported` 400.
 Limit refusals: HTTP 429 with `x-should-retry: false`, the provider's own error JSON shape, message with the rule, and reset time.
 `model_blocked` and `price_unknown` are 403.
 
@@ -101,4 +108,5 @@ Admin:
 
 Tokens for a `Tokens` rule and `totalTokens` = input + output + cache read + cache write.
 Everyone/Group rules apply to each user separately. Windows: FiveHours rolls; Day/Week/Month follow the calendar in Settings.
+A request billed on two models has a row for each; the further one has `HttpStatus` -1 and does not count as a request.
 A request already in flight may finish past the limit; the next one is refused.

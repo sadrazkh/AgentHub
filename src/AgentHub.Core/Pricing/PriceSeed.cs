@@ -49,6 +49,8 @@ public static class PriceSeed
         Gpt("gpt-5.3-codex", 1.75m, 0.175m, 14m, false),
         Gpt("gpt-5.2", 1.75m, 0.175m, 14m, false),
         Gpt("gpt-5.1", 1.25m, 0.125m, 10m, false),
+        // OpenAI's image tool. The one rate covers its text input too, which costs $5: a little too much, never too little.
+        Gpt("gpt-image-*", 8m, 2m, 30m, false),
 
         // aistudio.google.com/docs/pricing. gemini-3.8-flash and 3.6-flash are half price until the end of 2026;
         // the price from 2027 on is used. gemini-3.1-pro over 200k tokens: see PriceRules.

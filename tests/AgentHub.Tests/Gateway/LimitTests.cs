@@ -218,6 +218,24 @@ public class LimitServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task What_a_request_used_on_a_second_model_is_not_a_second_request()
+    {
+        await RulesAsync(Rule(LimitMetric.Requests, LimitWindow.Day, 9), Rule(LimitMetric.Tokens, LimitWindow.Day, 1000));
+        await _limits.StartAsync(default);
+        _limits.Record(Use(Noon, tokens: 10), 7);
+        var side = Use(Noon, tokens: 5);
+        side.HttpStatus = LimitService.SameRequest;
+        _limits.Record(side, 7);
+        Assert.Equal([1m, 15m], _limits.StatesFor(1).Select(s => s.Used));
+        await _limits.StopAsync(default);
+
+        var again = NewService();
+        await again.StartAsync(default);
+        Assert.Equal([1m, 15m], again.StatesFor(1).Select(s => s.Used));
+        await again.StopAsync(default);
+    }
+
+    [Fact]
     public async Task Stopping_writes_every_row_and_a_restart_reads_them_back()
     {
         await RulesAsync(Rule(LimitMetric.CostUsd, LimitWindow.Month, 100));

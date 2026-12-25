@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using AgentHub.Core.Data;
+using AgentHub.Core.Limits;
 using AgentHub.Web.Api;
 
 namespace AgentHub.Tests.Portal;
@@ -17,6 +18,23 @@ public sealed class UsageTests(HubFixture hub)
     };
 
     private static DateTime Utc(int y, int m, int d, int h, int min = 0) => new(y, m, d, h, min, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public async Task A_further_model_of_one_request_adds_tokens_and_cost_but_no_request()
+    {
+        var id = await hub.CreateUserAsync(HubFixture.NewName());
+        await using (var db = hub.Db())
+        {
+            var side = Row(id, 9004, Utc(2025, 5, 1, 9), AccessMode.ApiPool, "claude-side", 0.5m, 77);
+            side.HttpStatus = LimitService.SameRequest;
+            db.Usage.AddRange(Row(id, 9004, Utc(2025, 5, 1, 9), AccessMode.ApiPool, "claude-main", 1m, 77), side);
+            await db.SaveChangesAsync();
+        }
+        var totals = (await hub.Admin.GetAsync($"/api/usage?from=2025-05-01&to=2025-05-01&userId={id}")).GetProperty("totals");
+        Assert.Equal(1, totals.GetProperty("requests").GetInt64());
+        Assert.Equal(1.5m, totals.GetProperty("costUsd").GetDecimal());
+        Assert.Equal(2250, totals.GetProperty("totalTokens").GetInt64());
+    }
 
     [Fact]
     public async Task Report_adds_up_and_keeps_money_apart_from_subscription_use()

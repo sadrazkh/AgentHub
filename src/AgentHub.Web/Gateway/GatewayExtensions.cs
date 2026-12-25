@@ -21,6 +21,7 @@ public static class GatewayExtensions
         services.AddSingleton<IActivityTracker, ActivityTracker>();
         services.AddSingleton<GatewayMetrics>();
         services.AddSingleton<ConcurrencyGate>();
+        services.AddSingleton<Admission>();
         services.AddSingleton<GatewayWriter>();
         services.AddSingleton<HubCache>();
         services.AddSingleton<IHubCache>(sp => sp.GetRequiredService<HubCache>());

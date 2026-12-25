@@ -51,8 +51,9 @@ public sealed record UsageReport(UsageRow Totals, IReadOnlyList<UsageRow> ByUser
 public sealed class UsageReports(HubDbContext db, ISettingsStore settings)
 {
     // A call the provider failed uses no quota, so it is not a request here either.
+    // Not a request: a failed call that used nothing, and a further model of a request already counted (HttpStatus -1).
     private const string Sums = """
-        SUM(NOT (Status = 2 AND InputTokens + OutputTokens + CacheReadTokens + CacheWriteTokens = 0)), SUM(InputTokens), SUM(OutputTokens), SUM(CacheReadTokens), SUM(CacheWriteTokens),
+        SUM(HttpStatus <> -1 AND NOT (Status = 2 AND InputTokens + OutputTokens + CacheReadTokens + CacheWriteTokens = 0)), SUM(InputTokens), SUM(OutputTokens), SUM(CacheReadTokens), SUM(CacheWriteTokens),
         SUM(CASE WHEN Mode = 1 THEN CostUsd ELSE 0 END), SUM(CASE WHEN Mode = 2 THEN CostUsd ELSE 0 END),
         SUM(PriceKnown = 0 AND InputTokens + OutputTokens + CacheReadTokens + CacheWriteTokens > 0), SUM(Estimated)
         """;

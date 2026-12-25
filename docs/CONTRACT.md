@@ -75,7 +75,7 @@ Anonymous / self:
 
 Admin:
 * `GET/POST users`, `GET/PUT/DELETE users/{id}`, `POST users/{id}/password {password}` (sets mustChange).
-  `User = {id,username,displayName,role,isActive,groupId,maxConcurrentRequests,createdUtc,lastLoginUtc,workspace:{enabled,cpuLimit,memoryMb,state}|null}`.
+  `User = {id,username,displayName,role,isActive,groupId,maxConcurrentRequests,createdUtc,lastLoginUtc,workspace:{enabled,cpuLimit,memoryMb,state,cpuPercent?,memoryUsedMb?,diskUsedMb?}|null}`.
   Create body: `{username,displayName,password,role,groupId,maxConcurrentRequests,workspace:{enabled,cpuLimit,memoryMb}|null}`.
   Creating a workspace also creates its Device (kind 1). Delete = refuse unless `?confirm={username}`; removes container, keeps files on disk and usage history. The last active admin cannot be removed or demoted.
 * `POST users/{id}/workspace/start|stop`, `PUT users/{id}/workspace {enabled,cpuLimit,memoryMb}`

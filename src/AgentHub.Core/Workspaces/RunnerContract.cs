@@ -4,7 +4,8 @@ namespace AgentHub.Core.Workspaces;
 public sealed record WorkspaceSpec(int LinuxUid, double CpuLimit, int MemoryMb, string DeviceKey, string GatewayBaseUrl, bool AllowOwnSubscription);
 
 /// <param name="State">running | starting | stopped | missing</param>
-public sealed record WorkspaceStatus(string Username, string State, DateTime? StartedAtUtc, double? CpuPercent, int? MemoryUsedMb);
+/// <param name="DiskUsedMb">Size of the home folder, measured now and then. Null while not measured yet.</param>
+public sealed record WorkspaceStatus(string Username, string State, DateTime? StartedAtUtc, double? CpuPercent, int? MemoryUsedMb, int? DiskUsedMb = null);
 
 public sealed record PairingRequest(string PublicBaseUrl);
 public sealed record PairingResult(string PairUrl, DateTime ExpiresAtUtc);

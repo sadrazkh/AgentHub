@@ -14,7 +14,8 @@ public sealed record CreateUserBody(string? Username, string? DisplayName, strin
 public sealed record UpdateUserBody(string? DisplayName, UserRole Role, bool IsActive, int? GroupId, int MaxConcurrentRequests);
 public sealed record SetPasswordBody(string? Password);
 
-public sealed record UserWorkspaceDto(bool Enabled, double CpuLimit, int MemoryMb, string State);
+/// <summary>The last three are null while the runner has not measured them.</summary>
+public sealed record UserWorkspaceDto(bool Enabled, double CpuLimit, int MemoryMb, string State, double? CpuPercent, int? MemoryUsedMb, int? DiskUsedMb);
 public sealed record UserDto(int Id, string Username, string DisplayName, UserRole Role, bool IsActive, int? GroupId,
     int MaxConcurrentRequests, DateTime CreatedUtc, DateTime? LastLoginUtc, UserWorkspaceDto? Workspace);
 
@@ -218,7 +219,12 @@ public static partial class UserEndpoints
         await db.Users.Include(u => u.Workspace).SingleOrDefaultAsync(u => u.Id == id, ct)
         ?? throw ApiException.NotFound("این کاربر پیدا نشد.");
 
-    private static UserDto ToDto(User u, IReadOnlyDictionary<string, WorkspaceStatus>? running) => new(
-        u.Id, u.Username, u.DisplayName, u.Role, u.IsActive, u.GroupId, u.MaxConcurrentRequests, u.CreatedUtc, u.LastLoginUtc,
-        u.Workspace is { } w ? new(w.Enabled, w.CpuLimit, w.MemoryMb, WorkspaceService.StateOf(running, u.Username)) : null);
+    private static UserDto ToDto(User u, IReadOnlyDictionary<string, WorkspaceStatus>? list)
+    {
+        var status = list?.GetValueOrDefault(u.Username);
+        return new UserDto(
+            u.Id, u.Username, u.DisplayName, u.Role, u.IsActive, u.GroupId, u.MaxConcurrentRequests, u.CreatedUtc, u.LastLoginUtc,
+            u.Workspace is { } w ? new(w.Enabled, w.CpuLimit, w.MemoryMb, WorkspaceService.StateOf(list, u.Username),
+                status?.CpuPercent, status?.MemoryUsedMb, status?.DiskUsedMb) : null);
+    }
 }

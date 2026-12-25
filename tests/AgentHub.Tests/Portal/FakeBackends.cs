@@ -23,7 +23,11 @@ public sealed class FakeRunner : IAsyncDisposable
     public ConcurrentQueue<string> Removed { get; } = new();
     /// <summary>How many pairing calls answer not_running first, as while Docker still calls the container "starting".</summary>
     public ConcurrentDictionary<string, int> PairLater { get; } = new();
+    /// <summary>Folder sizes. Absent means the runner has not measured it yet.</summary>
+    public ConcurrentDictionary<string, int> DiskMb { get; } = new();
     public string PairUrl { get; set; } = "";
+    private int _lists;
+    public int Lists => Volatile.Read(ref _lists);
     public string Url => _app.Urls.First();
 
     public static async Task<FakeRunner> StartAsync()
@@ -35,7 +39,11 @@ public sealed class FakeRunner : IAsyncDisposable
             if (ctx.Request.Headers["X-Runner-Token"] != Token) { ctx.Response.StatusCode = 401; return; }
             await next(ctx);
         });
-        app.MapGet("/workspaces", () => runner.States.Keys.Select(runner.Status));
+        app.MapGet("/workspaces", () =>
+        {
+            Interlocked.Increment(ref runner._lists);
+            return runner.States.Keys.Select(runner.Status).ToList();
+        });
         app.MapGet("/workspaces/{u}", (string u) => runner.States.ContainsKey(u) ? Results.Ok(runner.Status(u)) : Error(404, "not_found"));
         app.MapPut("/workspaces/{u}", async (string u, WorkspaceSpec spec) =>
         {
@@ -60,7 +68,11 @@ public sealed class FakeRunner : IAsyncDisposable
         return runner;
     }
 
-    private WorkspaceStatus Status(string u) => new(u, States[u], DateTime.UtcNow, 1, 300);
+    private WorkspaceStatus Status(string u)
+    {
+        int? disk = DiskMb.TryGetValue(u, out var mb) ? mb : null;
+        return States[u] == "running" ? new(u, "running", DateTime.UtcNow, 1.5, 300, disk) : new(u, States[u], null, null, null, disk);
+    }
     private static IResult Error(int status, string code) => Results.Json(new RunnerError(code, "raw docker text"), statusCode: status);
     public ValueTask DisposeAsync() => _app.DisposeAsync();
 }

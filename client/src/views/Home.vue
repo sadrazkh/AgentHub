@@ -53,7 +53,7 @@ async function open() {
       tab.document.body.textContent = 'فضای کاری در حال باز شدن است…'
       tab.document.body.style.cssText = 'font:16px Tahoma,sans-serif;direction:rtl;text-align:center;padding:20vh 16px;color-scheme:light dark'
     }
-    // Start first: a full server is then explained here, and the one-minute entry ticket is not spent on waiting.
+    // Start first: a full server is then explained here.
     if (!running.value) await api.post('workspace/start', undefined, { timeout: 120000 })
     const { url } = await api.post('workspace/open')
     if (!/^https?:\/\//i.test(url)) throw new Error('نشانی فضای کاری درست نیست. به مدیر خبر دهید.')
@@ -107,7 +107,7 @@ async function start() {
         <span v-if="problem.code === 'host_full'">ظرفیت سرور الان پر است و جا برای روشن کردن فضای شما نیست. چند دقیقه دیگر دوباره امتحان کنید؛ اگر عجله دارید به مدیر خبر دهید.</span>
         <span v-else>{{ problem.message }}</span>
       </div>
-      <p v-if="link" class="note warn full" role="alert"><Icon name="open" /><span>مرورگر جلوی باز شدن پنجره را گرفت. <a :href="link" target="_blank" rel="noopener" @click="link = ''">فضای کاری را از اینجا باز کنید</a>. این لینک یک دقیقه اعتبار دارد.</span></p>
+      <p v-if="link" class="note warn full" role="alert"><Icon name="open" /><span>مرورگر جلوی باز شدن پنجره را گرفت. <a :href="link" target="_blank" rel="noopener" @click="link = ''">فضای کاری را از اینجا باز کنید</a>.</span></p>
     </section>
 
     <section class="panel">

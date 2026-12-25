@@ -1,0 +1,13 @@
+**/bin
+**/obj
+**/node_modules
+.git
+.vs
+data
+docs
+tests
+deploy/*
+!deploy/healthcheck.sh
+src/AgentHub.Web/wwwroot/app
+**/*.db*
+**/.env*

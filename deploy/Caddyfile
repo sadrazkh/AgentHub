@@ -1,0 +1,17 @@
+(hub) {
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy hub:8080 {
+		# Model replies and terminals are streams: pass every piece on at once.
+		flush_interval -1
+	}
+}
+
+{$PUBLIC_SCHEME}://{$PORTAL_HOST} {
+	@panel not path /gw/*
+	encode @panel zstd gzip
+	import hub
+}
+
+{$PUBLIC_SCHEME}://{$WORK_HOST} {
+	import hub
+}

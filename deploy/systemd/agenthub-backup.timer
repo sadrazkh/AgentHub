@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily AgentHub backup
+
+[Timer]
+# For a weekly one: OnCalendar=Fri *-*-* 03:30:00
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

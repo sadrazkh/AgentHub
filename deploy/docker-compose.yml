@@ -1,0 +1,100 @@
+name: agenthub
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "5" }
+
+services:
+  # The hub trusts forwarded addresses only from this service name.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      PORTAL_HOST: ${PORTAL_HOST:?}
+      WORK_HOST: ${WORK_HOST:?}
+      PUBLIC_SCHEME: ${PUBLIC_SCHEME:-https}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${DATA_DIR:?}/caddy/data:/data
+      - ${DATA_DIR:?}/caddy/config:/config
+    networks: [edge]
+    depends_on:
+      hub: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpu_shares: 2048
+    oom_score_adj: -500
+    logging: *logging
+
+  hub:
+    image: agenthub-hub:latest
+    build: { context: .., target: hub }
+    # The runner finds the hub under this name to attach it to workspace networks.
+    container_name: agenthub-hub
+    restart: unless-stopped
+    environment:
+      AgentHub__DataDir: /data
+      AgentHub__MasterKey: ${MASTER_KEY:?}
+      AgentHub__PortalHost: ${PORTAL_HOST:?}
+      AgentHub__WorkHost: ${WORK_HOST:?}
+      AgentHub__PublicScheme: ${PUBLIC_SCHEME:-https}
+      AgentHub__RunnerUrl: http://runner:8090
+      AgentHub__RunnerToken: ${RUNNER_TOKEN:?}
+      AgentHub__BootstrapAdminPassword: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+    volumes:
+      - ${DATA_DIR:?}/hub:/data/hub
+    networks: [edge, control]
+    depends_on:
+      runner: { condition: service_healthy }
+    # The last usage rows are written while it stops.
+    stop_grace_period: 30s
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Workspaces run with 256 shares and a positive OOM score: under pressure the hub keeps working.
+    mem_reservation: 512m
+    mem_limit: ${HUB_MEMORY_LIMIT:-1536m}
+    cpu_shares: 2048
+    oom_score_adj: -500
+    logging: *logging
+
+  runner:
+    image: agenthub-runner:latest
+    build: { context: .., target: runner }
+    container_name: agenthub-runner
+    restart: unless-stopped
+    environment:
+      Runner__Token: ${RUNNER_TOKEN:?}
+      Runner__HostWorkspacesDir: ${DATA_DIR:?}/workspaces
+      Runner__MemoryReserveMb: ${WORKSPACE_MEMORY_RESERVE_MB:-1024}
+      Runner__SubnetPool: ${WORKSPACE_SUBNET_POOL:-10.213.0.0/16}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${DATA_DIR:?}/workspaces:/data/workspaces
+    networks: [control]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpu_shares: 2048
+    oom_score_adj: -500
+    logging: *logging
+
+  # Never started here: this only builds the image the runner creates workspaces from.
+  workspace:
+    profiles: [build]
+    image: agenthub-workspace:latest
+    build: { context: ./workspace }
+
+networks:
+  edge:
+  control:
+    internal: true

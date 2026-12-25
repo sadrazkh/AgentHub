@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests the scripts without Docker or a second server: docker, ssh and rsync are stand-ins.
+# Tests the scripts without Docker or a second server: docker, iptables, systemctl, ssh and rsync are stand-ins.
 # Usage: deploy/tests/run.sh      (Linux, or Git Bash on Windows)
 set -euo pipefail
 
@@ -54,6 +54,24 @@ if not hasattr(os, 'chown'): os.chown = lambda *_: None
 $code" ;;
 esac
 EOF
+# The jumps to our chains are kept in $STATE/$SERVER.jumps, newest first, and the last rules in $STATE/$SERVER.rules.
+cat >"$WORK/bin/iptables" <<'EOF'
+#!/bin/bash
+jumps="$STATE/${SERVER:-old}.jumps"
+[ "$1" != -w ] || shift
+case "$1 $2 $3" in
+  "-n -L DOCKER-USER") [ ! -e "$STATE/no-docker-user" ] ;;
+  "-C "*) shift; grep -qxF -- "$*" "$jumps" 2>/dev/null ;;
+  "-I "*" 1") parent="$2"; shift 3; { echo "$parent $*"; cat "$jumps" 2>/dev/null; } >"$jumps.new"; mv "$jumps.new" "$jumps" ;;
+  *) echo "iptables: not expected: $*" >&2; exit 2 ;;
+esac
+EOF
+cat >"$WORK/bin/iptables-restore" <<'EOF'
+#!/bin/bash
+[ "$*" = "-w --noflush" ] && [ ! -e "$STATE/iptables-fails" ] || exit 1
+cat >"$STATE/${SERVER:-old}.rules"
+EOF
+printf '#!/bin/bash\necho "systemctl $*" >>"$LOG"\n' >"$WORK/bin/systemctl"
 printf '#!/bin/bash\n[ "$1" != -n ] || shift\nexec "$@"\n' >"$WORK/bin/sudo"
 cat >"$WORK/bin/native" <<'EOF'
 #!/bin/bash
@@ -85,10 +103,12 @@ EOF
 chmod +x "$WORK/bin/"*
 export PYTHON PATH="$WORK/bin:$PATH" AGENTHUB_TEST=1 REMOTE="$WORK/remote" SITE="$WORK/site"
 export AGENTHUB_BACKUP_PASSPHRASE="correct horse battery" AGENTHUB_BACKUP_DIR="$WORK/backups"
+export AGENTHUB_SYSTEMD_RUN="$WORK/run-systemd" AGENTHUB_UNIT_DIR="$WORK/units"
+mkdir "$AGENTHUB_SYSTEMD_RUN" "$AGENTHUB_UNIT_DIR"
 
 new_site() { # FOLDER
   mkdir -p "$1/deploy"
-  cp "$DEPLOY/agenthub.sh" "$DEPLOY/docker-compose.yml" "$1/deploy/"
+  cp "$DEPLOY/agenthub.sh" "$DEPLOY/docker-compose.yml" "$DEPLOY/Caddyfile" "$1/deploy/"
 }
 contents() { (cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum); }
 
@@ -122,6 +142,52 @@ check "shows a password" test "${#PASSWORD}" = 24
 check "does not keep the password" bash -c '! grep -q "$1" "$2"' _ "$PASSWORD" "$SITE/deploy/.env"
 check "master key is 32 bytes" test "$(sed -n 's/^MASTER_KEY=//p' "$SITE/deploy/.env" | openssl base64 -d -A | wc -c)" = 32
 refuses "a second install" "already installed" "$AH" install --portal-host a.example.com --work-host b.example.com
+
+mv "$SITE/deploy/.env" "$WORK/finished.env"
+touch "$STATE/old.broken"
+refuses "an installation whose start fails" "" "$AH" install --portal-host hub.example.com --work-host code.example.com
+rm "$STATE/old.broken"
+passes "start finishes it" "$AH" start
+check "and shows the password then" grep -qE '^  Password:  [0-9a-f]{24} ' "$WORK/out"
+check "which is gone from .env" grep -qx 'BOOTSTRAP_ADMIN_PASSWORD=' "$SITE/deploy/.env"
+passes "a normal start" "$AH" start
+check "shows no password" bash -c '! grep -q Password "$1"' _ "$WORK/out"
+mv "$WORK/finished.env" "$SITE/deploy/.env"
+
+# --- network rules ------------------------------------------------------------------------------
+
+echo "Network rules"
+RULES="$STATE/old.rules" JUMPS="$STATE/old.jumps" UNIT="$AGENTHUB_UNIT_DIR/agenthub-firewall.service"
+line_of() { grep -nxF -- "-A AGENTHUB-FORWARD $1" "$RULES" | cut -d : -f 1; }
+check "one jump to each chain after several starts" test "$(cat "$JUMPS")" = "INPUT -i br-+ -s 10.213.0.0/16 -j AGENTHUB-INPUT
+DOCKER-USER -i br-+ -s 10.213.0.0/16 -j AGENTHUB-FORWARD"
+check "only our own chains are replaced" test "$(grep '^:' "$RULES")" = ":AGENTHUB-FORWARD - [0:0]
+:AGENTHUB-INPUT - [0:0]"
+check "the unit starts with Docker" grep -qx 'WantedBy=docker.service' "$UNIT"
+check "and runs this copy" grep -qx "ExecStart=$SITE/deploy/agenthub.sh firewall" "$UNIT"
+check "it was enabled once" test "$(grep -c 'systemctl enable agenthub-firewall.service' "$LOG")" = 1
+check "DNS comes before the refusals" test "$(line_of "-p udp --dport 53 -j RETURN")" -lt "$(line_of "-d 169.254.0.0/16 -j REJECT")"
+cp "$SITE/deploy/.env" "$WORK/before.env"
+printf 'WORKSPACE_ALLOWED_PRIVATE_NETS=192.168.1.20, 10.0.5.0/24,nonsense\nWORKSPACE_SUBNET_POOL=10.99.0.0/16\n' >>"$SITE/deploy/.env"
+passes "an allow list" "$AH" firewall
+check "names what it skips" grep -q "'nonsense' is not a subnet" "$WORK/out"
+check "allowed after metadata, before the private ranges" test "$(line_of "-d 169.254.0.0/16 -j REJECT")" -lt "$(line_of "-d 192.168.1.20 -j RETURN")" -a "$(line_of "-d 10.0.5.0/24 -j RETURN")" -lt "$(line_of "-d 10.0.0.0/8 -j REJECT")"
+check "another subnet pool" grep -qxF -- "INPUT -i br-+ -s 10.99.0.0/16 -j AGENTHUB-INPUT" "$JUMPS"
+mv "$WORK/before.env" "$SITE/deploy/.env"
+rm "$JUMPS"
+touch "$STATE/no-docker-user"
+passes "Docker without DOCKER-USER" "$AH" firewall
+check "uses FORWARD" grep -q '^FORWARD .* AGENTHUB-FORWARD$' "$JUMPS"
+rm "$STATE/no-docker-user"
+touch "$STATE/iptables-fails"
+refuses "rules that cannot be set" "metadata service" "$AH" firewall
+passes "AgentHub starts all the same" "$AH" start
+check "with a warning" grep -q "^Warning: iptables refused" "$WORK/out"
+rm "$STATE/iptables-fails"
+rmdir "$AGENTHUB_SYSTEMD_RUN"
+passes "a start without systemd" "$AH" start
+check "says what to do after a reboot" grep -q "no systemd here" "$WORK/out"
+mkdir "$AGENTHUB_SYSTEMD_RUN"
 
 # --- backup and restore -------------------------------------------------------------------------
 
@@ -207,6 +273,7 @@ BEFORE="$(contents "$DATA")"
 passes "move" "$AH" move "$TARGET" --port 2222 --yes --overwrite-target
 check "prints the DNS records" bash -c 'grep -qE "hub.example.com +A +203.0.113.7" "$1" && grep -qE "code.example.com +A +203.0.113.7" "$1"' _ "$WORK/out"
 check "uses the port" grep -q "ssh -p 2222" "$LOG"
+check "the new server has the network rules" test -s "$STATE/new.rules"
 check "new server runs, old one does not" test -e "$STATE/new.services" -a ! -e "$STATE/old.services" -a ! -e "$STATE/old.workspaces"
 check "both hold the same data" test "$BEFORE" = "$(contents "$DATA")" -a "$BEFORE" = "$(contents "$REMOTE$DATA")"
 refuses "starting the old one by mistake" "was moved to" "$AH" start

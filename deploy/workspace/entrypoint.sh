@@ -6,6 +6,9 @@ if [ ! -w "$HOME" ]; then
   exit 1
 fi
 mkdir -p "$HOME/projects"
+# Left behind by an agy that was killed.
+rm -rf -- "$HOME/.cache/agy-tmp" || true
+mkdir -p "$HOME/.cache/agy-tmp" || echo "agenthub: $HOME/.cache/agy-tmp could not be made; agy may not start" >&2
 python3 -I /usr/local/lib/agenthub/seed-home.py
 
 cd "$HOME/projects"

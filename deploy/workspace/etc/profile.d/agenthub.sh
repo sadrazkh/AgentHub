@@ -7,3 +7,5 @@ if [ -r "$HOME/.agenthub/key" ] && [ -n "${AGENTHUB_GATEWAY_URL:-}" ]; then
   GOOGLE_GEMINI_BASE_URL="$AGENTHUB_GATEWAY_URL/gemini"
   export GEMINI_API_KEY GOOGLE_GEMINI_BASE_URL
 fi
+# On disk, as /tmp counts against the workspace's memory. Only for agy: other programs are faster in /tmp.
+agy() { TMPDIR="$HOME/.cache/agy-tmp" command agy "$@"; }

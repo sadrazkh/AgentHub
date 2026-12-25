@@ -57,7 +57,8 @@ public static class WorkspaceContainer
                 ShmSize = options.ShmSizeMb * Mb,
                 Tmpfs = new Dictionary<string, string>
                 {
-                    ["/tmp"] = string.Create(CultureInfo.InvariantCulture, $"rw,nosuid,nodev,mode=1777,size={options.TmpSizeMb}m"),
+                    // Docker adds noexec unless told otherwise; `go run` and many installers start programs from here.
+                    ["/tmp"] = string.Create(CultureInfo.InvariantCulture, $"rw,exec,nosuid,nodev,mode=1777,size={options.TmpSizeMb}m"),
                 },
                 LogConfig = new LogConfig
                 {

@@ -11,7 +11,8 @@ public sealed class HubNetworkKeeper(WorkspaceManager workspaces, ILogger<HubNet
             {
                 await workspaces.ReattachHubAsync(stoppingToken);
             }
-            catch (Exception e) when (e is not OperationCanceledException)
+            // Also a call to Docker that timed out, which looks like a cancellation: leaving this loop ends the process.
+            catch (Exception e) when (!stoppingToken.IsCancellationRequested)
             {
                 log.LogWarning(e, "Could not check the hub's networks.");
             }

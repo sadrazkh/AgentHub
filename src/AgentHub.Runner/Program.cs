@@ -13,8 +13,11 @@ builder.Services.AddSingleton<IDockerClient>(_ => new DockerClientBuilder().With
 builder.Services.AddSingleton<IDocker, DockerAdapter>();
 builder.Services.AddSingleton<IHostProbe, HostProbe>();
 builder.Services.AddSingleton<IHomeStore, HomeStore>();
+builder.Services.AddSingleton<IHomeMeter, DiskUsage>();
+builder.Services.AddSingleton<HomeSizes>();
 builder.Services.AddSingleton<WorkspaceManager>();
 builder.Services.AddHostedService<HubNetworkKeeper>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<HomeSizes>());
 
 var app = builder.Build();
 app.MapRunner(options);

@@ -72,6 +72,31 @@ public sealed class UsageTests(HubFixture hub)
     }
 
     [Fact]
+    public async Task A_repeated_report_is_shared_until_an_admin_changes_something()
+    {
+        var name = HubFixture.NewName();
+        var id = await hub.CreateUserAsync(name);
+        var url = $"/api/usage?from=2023-03-10&to=2023-03-12&userId={id}";
+        async Task AddAsync()
+        {
+            await using var db = hub.Db();
+            db.Usage.Add(Row(id, 1, Utc(2023, 3, 11, 8), AccessMode.ApiPool, "m", 1m));
+            await db.SaveChangesAsync();
+        }
+        async Task<(long, string?)> ReadAsync()
+        {
+            var row = (await hub.Admin.GetAsync(url)).GetProperty("byUser")[0];
+            return (row.GetProperty("requests").GetInt64(), row.GetProperty("displayName").GetString());
+        }
+        await AddAsync();
+        Assert.Equal((1, "کارمند " + name), await ReadAsync());
+        await AddAsync();
+        Assert.Equal((1, "کارمند " + name), await ReadAsync());
+        await hub.Admin.OkAsync(HttpMethod.Put, $"/api/users/{id}", new { displayName = "نام تازه", role = 0, isActive = true, maxConcurrentRequests = 1 });
+        Assert.Equal((2, "نام تازه"), await ReadAsync());
+    }
+
+    [Fact]
     public async Task Default_range_is_this_month_and_names_survive_deletion()
     {
         var name = HubFixture.NewName();

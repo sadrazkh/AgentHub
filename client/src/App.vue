@@ -23,7 +23,8 @@ async function logout() {
 }
 </script>
 <template>
-  <main v-if="bare" id="main" tabindex="-1"><RouterView /></main>
+  <!-- Right after signing out the route is still the old page, which cannot be drawn without a user. -->
+  <main v-if="bare" id="main" tabindex="-1"><RouterView v-if="route.meta.bare" /></main>
   <div v-else class="shell" :class="{ side }">
     <a class="skip" href="#main">رفتن به محتوای اصلی</a>
     <aside v-if="side" class="aside">

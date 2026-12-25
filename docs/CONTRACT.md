@@ -71,12 +71,13 @@ Anonymous / self:
 * `POST auth/password {current,next}` (min 10 chars). While `mustChangePassword`, every other call is 403 `password_change_required`.
 * `Me = {id,username,displayName,role,mustChangePassword,hasWorkspace,portalUrl,workHost,timeZone,monthCalendar,weekStart}`
 * `GET my/limits` -> `LimitState[]`; `GET my/usage?from&to` -> `UsageReport` (only self)
-* `GET workspace` -> `{enabled,state,startedAtUtc,cpuPercent,memoryUsedMb,cpuLimit,memoryMb}`; `POST workspace/start`; `POST workspace/stop`; `POST workspace/open?state=` -> `{url}`
+* `GET workspace` -> `{enabled,state,startedAtUtc,cpuPercent?,memoryUsedMb?,diskUsedMb?,cpuLimit,memoryMb}`; `POST workspace/start`; `POST workspace/stop`; `POST workspace/open?state=` -> `{url}`
 * `GET my/devices` -> `Device[]` (no key)
 
 Admin:
 * `GET/POST users`, `GET/PUT/DELETE users/{id}`, `POST users/{id}/password {password}` (sets mustChange).
   `User = {id,username,displayName,role,isActive,groupId,maxConcurrentRequests,createdUtc,lastLoginUtc,workspace:{enabled,cpuLimit,memoryMb,state,cpuPercent?,memoryUsedMb?,diskUsedMb?}|null}`.
+  `cpuPercent` is the share of the workspace's own CPU limit (0-100). The three are null while not measured, never 0; disk is also given for a stopped workspace.
   Create body: `{username,displayName,password,role,groupId,maxConcurrentRequests,workspace:{enabled,cpuLimit,memoryMb}|null}`.
   Creating a workspace also creates its Device (kind 1). Delete = refuse unless `?confirm={username}`; removes container, keeps files on disk and usage history. The last active admin cannot be removed or demoted.
 * `POST users/{id}/workspace/start|stop`, `PUT users/{id}/workspace {enabled,cpuLimit,memoryMb}`
@@ -92,6 +93,7 @@ Admin:
   `UsageReport = {totals:Row, byUser:Row[], byModel:Row[], byUserModel:Row[], byDevice:Row[], byConnection:Row[], daily:Row[]}`,
   `Row = {userId?,username?,displayName?,deviceId?,deviceName?,connectionId?,connectionName?,provider?,model?,mode?,day?("yyyy-MM-dd" in the settings zone),requests,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,totalTokens,costUsd,unpricedRequests,estimatedRequests}`.
   API cost and subscription list-price equivalent are never summed: `costUsd` = ApiPool only, `subscriptionEquivalentUsd` separately in every Row.
+  `GET usage` may be a few seconds old: a report is reused for 20 times as long as it took to build (3 to 60 s), and dropped at once when an admin changes anything. `my/usage` and the CSV are always fresh.
 * `GET usage/export.csv` same filters, one line per user+device+model+day (UTF-8 BOM, formula-safe)
 * `GET/PUT settings` -> `HubSettings`; `GET host` -> `HostStatus` + `{running,queueLength,inFlight}`; `GET audit?take&before`
 

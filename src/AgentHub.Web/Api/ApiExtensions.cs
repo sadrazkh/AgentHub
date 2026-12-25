@@ -15,6 +15,7 @@ public static class ApiExtensions
         services.AddSingleton<HubChanges>();
         services.AddSingleton<ConnectionTester>();
         services.AddScoped<UsageReports>();
+        services.AddSingleton<ReportCache>();
         // Bad JSON should reach the error writer in ApiGuard, not end as an empty 400.
         services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = true);
         return services;

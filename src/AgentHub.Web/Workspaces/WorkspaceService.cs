@@ -10,7 +10,7 @@ using Microsoft.Extensions.Options;
 
 namespace AgentHub.Web.Workspaces;
 
-public sealed record WorkspaceInfo(bool Enabled, string State, DateTime? StartedAtUtc, double? CpuPercent, int? MemoryUsedMb, double CpuLimit, int MemoryMb);
+public sealed record WorkspaceInfo(bool Enabled, string State, DateTime? StartedAtUtc, double? CpuPercent, int? MemoryUsedMb, int? DiskUsedMb, double CpuLimit, int MemoryMb);
 
 /// <summary>Starts and stops workspaces: one action at a time per user, within the hub's cap.</summary>
 public sealed class WorkspaceService(IRunnerClient runner, IDbContextFactory<HubDbContext> dbs, SecretBox box, ISettingsStore settings,
@@ -21,11 +21,13 @@ public sealed class WorkspaceService(IRunnerClient runner, IDbContextFactory<Hub
     private readonly ConcurrentDictionary<int, SemaphoreSlim> _userLocks = new();
     private readonly ConcurrentDictionary<int, Lazy<Task<WorkspaceStatus>>> _backgroundStarts = new();
     private readonly ConcurrentDictionary<string, bool> _starting = new();
-    private readonly SemaphoreSlim _capLock = new(1, 1), _listLock = new(1, 1);
+    private readonly SemaphoreSlim _capLock = new(1, 1), _listLock = new(1, 1), _hostLock = new(1, 1);
     private volatile Listing? _listing;
-    private (HostStatus Status, long Until)? _host;
+    private int _changes;
+    private (HostStatus? Status, RunnerException? Error, long Until) _host;
 
-    private sealed record Listing(IReadOnlyDictionary<string, WorkspaceStatus>? ByName, long Until);
+    /// <param name="Changes">Value of _changes before the runner was asked: a workspace that started or stopped since then may be listed with its old state.</param>
+    private sealed record Listing(IReadOnlyDictionary<string, WorkspaceStatus>? ByName, long Until, int Changes);
 
     public static bool IsUp(WorkspaceStatus s) => s.State is "running" or "starting";
 
@@ -38,37 +40,40 @@ public sealed class WorkspaceService(IRunnerClient runner, IDbContextFactory<Hub
     /// <summary>All workspaces, at most 3 seconds old. Null when the runner does not answer, so panel pages still open.</summary>
     public async Task<IReadOnlyDictionary<string, WorkspaceStatus>?> ListAsync(CancellationToken ct)
     {
-        if (_listing is { } hit && hit.Until > Environment.TickCount64) return hit.ByName;
+        if (_listing is { } hit && IsFresh(hit)) return hit.ByName;
         await _listLock.WaitAsync(ct);
         try
         {
-            if (_listing is { } fresh && fresh.Until > Environment.TickCount64) return fresh.ByName;
+            if (_listing is { } fresh && IsFresh(fresh)) return fresh.ByName;
+            var changes = Volatile.Read(ref _changes);
             try
             {
                 var list = (await runner.ListAsync(ct)).ToDictionary(s => s.Username);
-                _listing = new Listing(list, Environment.TickCount64 + CacheMs);
+                _listing = new Listing(list, Environment.TickCount64 + CacheMs, changes);
             }
             catch (RunnerException e)
             {
                 log.LogWarning("The runner did not list workspaces: {Code}", e.Code);
-                _listing = new Listing(null, Environment.TickCount64 + FailureCacheMs);
+                _listing = new Listing(null, Environment.TickCount64 + FailureCacheMs, changes);
             }
             return _listing.ByName;
         }
         finally { _listLock.Release(); }
     }
 
+    private bool IsFresh(Listing l) => l.Until > Environment.TickCount64 && l.Changes == Volatile.Read(ref _changes);
+
     public async Task<HostStatus> HostAsync(CancellationToken ct)
     {
-        await _listLock.WaitAsync(ct);
+        await _hostLock.WaitAsync(ct);
         try
         {
-            if (_host is { } hit && hit.Until > Environment.TickCount64) return hit.Status;
-            var status = await runner.HostAsync(ct);
-            _host = (status, Environment.TickCount64 + CacheMs);
-            return status;
+            if (_host.Until <= Environment.TickCount64)
+                try { _host = (await runner.HostAsync(ct), null, Environment.TickCount64 + CacheMs); }
+                catch (RunnerException e) { _host = (null, e, Environment.TickCount64 + FailureCacheMs); }
+            return _host.Status ?? throw new RunnerException(_host.Error!.Code, _host.Error.Message);
         }
-        finally { _listLock.Release(); }
+        finally { _hostLock.Release(); }
     }
 
     public async Task<WorkspaceInfo> InfoAsync(int userId, CancellationToken ct)
@@ -76,10 +81,11 @@ public sealed class WorkspaceService(IRunnerClient runner, IDbContextFactory<Hub
         await using var db = await dbs.CreateDbContextAsync(ct);
         var row = await db.Workspaces.Where(w => w.UserId == userId)
             .Select(w => new { w.User.Username, w.Enabled, w.CpuLimit, w.MemoryMb }).SingleOrDefaultAsync(ct);
-        if (row is null) return new WorkspaceInfo(false, "missing", null, null, null, 0, 0);
+        if (row is null) return new WorkspaceInfo(false, "missing", null, null, null, null, 0, 0);
         var list = await ListAsync(ct);
         var status = list?.GetValueOrDefault(row.Username);
-        return new WorkspaceInfo(row.Enabled, StateOf(list, row.Username), status?.StartedAtUtc, status?.CpuPercent, status?.MemoryUsedMb, row.CpuLimit, row.MemoryMb);
+        return new WorkspaceInfo(row.Enabled, StateOf(list, row.Username), status?.StartedAtUtc, status?.CpuPercent, status?.MemoryUsedMb,
+            status?.DiskUsedMb, row.CpuLimit, row.MemoryMb);
     }
 
     /// <summary>Starts the workspace, or returns at once if it is up. Runs to the end even if the caller leaves.</summary>
@@ -173,7 +179,7 @@ public sealed class WorkspaceService(IRunnerClient runner, IDbContextFactory<Hub
         try { return await action(); }
         finally
         {
-            _listing = null;
+            Interlocked.Increment(ref _changes);
             gate.Release();
         }
     }

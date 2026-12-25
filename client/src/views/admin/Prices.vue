@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api, useLoad } from '../../lib/api'
 import { faNum, monthStart, rangeQuery, ymdOf } from '../../lib/format'
 import { PROVIDER } from '../../lib/labels'
@@ -22,10 +22,20 @@ const missing = computed(() => {
 })
 const form = ref(null)
 const start = (p = {}) => { form.value = { provider: 1, modelPattern: '', inputPerM: null, outputPerM: null, cacheReadPerM: null, cacheWritePerM: null, cacheWrite1hPerM: null, confirmed: true, ...p } }
-const ready = computed(() => form.value.modelPattern && FIELDS.every((x) => form.value[x.k] != null))
+const errors = ref({})
+watch(form, () => { errors.value = {} }, { deep: true })
+function check() {
+  const e = {}
+  if (!form.value.modelPattern) e.pat = 'نام مدل یا الگو را بنویسید.'
+  for (const x of FIELDS) if (form.value[x.k] == null) e[x.k] = 'عدد را بنویسید؛ اگر ندارد صفر بگذارید.'
+  errors.value = e
+  const first = Object.keys(e)[0]
+  if (first) document.getElementById('p-' + first)?.focus()
+  return !first
+}
 const { busy, run } = useAction()
 async function save() {
-  if (!ready.value) return
+  if (!check()) return
   const { id, ...body } = form.value
   if (await run('save', () => (id ? api.put(`prices/${id}`, form.value) : api.post('prices', body)), 'قیمت ذخیره شد.')) { form.value = null; load.reload() }
 }
@@ -48,11 +58,11 @@ const money = (v) => '$' + (+v).toFixed(Math.max(2, (String(+v).split('.')[1] ??
           <td><div class="row acts"><button v-if="!p.confirmed" class="btn sm" type="button" :disabled="busy !== null" @click="confirm(p)">تأیید</button><button class="btn quiet sm icon" type="button" title="ویرایش" :aria-label="`ویرایش ${p.modelPattern}`" @click="start(p)"><Icon name="edit" :size="15" /></button><button class="btn quiet sm icon danger" type="button" title="حذف" :aria-label="`حذف ${p.modelPattern}`" @click="remove(p)"><Icon name="trash" :size="15" /></button></div></td></tr></tbody></table></div>
     </LoadState></section>
     <Modal v-if="form" :title="form.id ? 'ویرایش قیمت' : 'قیمت تازه'" @close="form = null">
-      <form id="p-form" class="stack" @submit.prevent="save"><div class="form-grid"><div class="field"><label for="p-prov">سرویس</label><select id="p-prov" v-model="form.provider" class="select"><option v-for="(t, id) in PROVIDER" :key="id" :value="+id">{{ t }}</option></select></div><div class="field"><label for="p-pat">مدل یا الگو</label><input id="p-pat" v-model.trim="form.modelPattern" class="input mono ltr" autocomplete="off" spellcheck="false" placeholder="claude-opus-*" /></div></div>
-        <fieldset><legend>دلار برای هر یک میلیون توکن</legend><div class="form-grid"><div v-for="x in FIELDS" :key="x.k" class="field"><label :for="'p-' + x.k">{{ x.t }}</label><NumInput :id="'p-' + x.k" v-model="form[x.k]" /></div></div></fieldset>
+      <form id="p-form" class="stack" @submit.prevent="save"><div class="form-grid"><div class="field"><label for="p-prov">سرویس</label><select id="p-prov" v-model="form.provider" class="select"><option v-for="(t, id) in PROVIDER" :key="id" :value="+id">{{ t }}</option></select></div><div class="field"><label for="p-pat">مدل یا الگو</label><input id="p-pat" v-model.trim="form.modelPattern" class="input mono ltr" autocomplete="off" spellcheck="false" placeholder="claude-opus-*" :aria-invalid="!!errors.pat" /><p v-if="errors.pat" class="err">{{ errors.pat }}</p></div></div>
+        <fieldset><legend>دلار برای هر یک میلیون توکن</legend><div class="form-grid"><div v-for="x in FIELDS" :key="x.k" class="field"><label :for="'p-' + x.k">{{ x.t }}</label><NumInput :id="'p-' + x.k" v-model="form[x.k]" :aria-invalid="!!errors[x.k]" /><p v-if="errors[x.k]" class="err">{{ errors[x.k] }}</p></div></div></fieldset>
         <label class="check"><input v-model="form.confirmed" type="checkbox" /><span><strong>با صفحهٔ قیمت سرویس‌دهنده تطبیق داده‌ام</strong></span></label></form>
-      <template #actions><button class="btn primary" type="submit" form="p-form" :disabled="!ready || !!busy">ذخیرهٔ قیمت</button><button class="btn quiet" type="button" @click="form = null">انصراف</button></template>
+      <template #actions><button class="btn primary" type="submit" form="p-form" :disabled="!!busy">ذخیرهٔ قیمت</button><button class="btn quiet" type="button" @click="form = null">انصراف</button></template>
     </Modal>
   </div>
 </template>
-<style scoped>table { min-width: 900px; } .acts { flex-wrap: nowrap; justify-content: flex-end; gap: 2px; }</style>
+<style scoped>table { min-width: 720px; } thead th { white-space: normal; } tbody th { white-space: nowrap; } .acts { flex-wrap: nowrap; justify-content: flex-end; gap: 2px; }</style>

@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { hooks } from './lib/api'
-import { clearSession, isAdmin, loadMe, loadZone, session } from './lib/session'
+import { clearSession, isAdmin, loadMe, session } from './lib/session'
 
 const admin = (path, title, view) => ({ path: '/admin' + path, component: view, meta: { title, admin: true } })
 
@@ -35,7 +35,6 @@ router.beforeEach(async (to) => {
   if (me.mustChangePassword) return to.path === '/password' ? true : '/password'
   if (to.meta.open) return landing()
   if (to.meta.admin && !isAdmin()) return '/'
-  if (isAdmin()) await loadZone()
   return true
 })
 router.afterEach((to, from) => {

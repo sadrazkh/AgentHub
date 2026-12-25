@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../lib/api'
-import { session } from '../lib/session'
+import { session, setMe } from '../lib/session'
 import { landing } from '../router'
 import Icon from '../components/Icon.vue'
 import Spinner from '../components/Spinner.vue'
@@ -19,7 +19,7 @@ async function submit() {
   busy.value = true
   error.value = ''
   try {
-    session.me = await api.post('auth/login', { username: username.value.trim().toLowerCase(), password: password.value })
+    setMe(await api.post('auth/login', { username: username.value.trim().toLowerCase(), password: password.value }))
     session.checked = true
     const next = route.query.next
     // Same-site paths only: "//host" and "/\host" would leave the panel.

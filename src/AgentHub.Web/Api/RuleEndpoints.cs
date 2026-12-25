@@ -9,6 +9,8 @@ public sealed record LimitBody(LimitScope Scope, int? ScopeId, ProviderKind? Pro
 public sealed record PriceBody(ProviderKind Provider, string? ModelPattern, decimal InputPerM, decimal OutputPerM, decimal CacheReadPerM,
     decimal CacheWritePerM, decimal CacheWrite1hPerM, bool? Confirmed);
 
+public sealed record UserLimitStates(int UserId, IReadOnlyList<LimitState> States);
+
 /// <summary>Limits and prices.</summary>
 public static class RuleEndpoints
 {
@@ -19,6 +21,11 @@ public static class RuleEndpoints
 
         api.MapGet("/limits/states", async (int userId, HubDbContext db, ILimitService limits, CancellationToken ct) =>
             await db.Users.AnyAsync(u => u.Id == userId, ct) ? limits.StatesFor(userId) : throw ApiException.NotFound("این کاربر پیدا نشد."));
+
+        // Everyone at once, for the pages that show all people.
+        api.MapGet("/limits/states/all", async (HubDbContext db, ILimitService limits, CancellationToken ct) =>
+            (await db.Users.Where(u => u.IsActive).OrderBy(u => u.Id).Select(u => u.Id).ToListAsync(ct))
+                .Select(id => new UserLimitStates(id, limits.StatesFor(id))).ToList());
 
         api.MapPost("/limits", async (LimitBody body, HttpContext ctx, HubDbContext db, HubChanges changes, CancellationToken ct) =>
         {

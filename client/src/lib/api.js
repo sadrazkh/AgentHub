@@ -70,22 +70,11 @@ export const api = {
   del: (path, opts) => request('DELETE', path, undefined, opts),
 }
 
-/** Runs tasks a few at a time so one page never floods a small server. */
-export async function pooled(items, worker, size = 4) {
-  const out = new Array(items.length)
-  let next = 0
-  await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => {
-    while (next < items.length) {
-      const i = next++
-      out[i] = await worker(items[i])
-    }
-  }))
-  return out
+/** Every rule state of every given user. */
+export async function statesByUser(users) {
+  const all = new Map((await api.get('limits/states/all')).map((r) => [r.userId, r.states]))
+  return users.map((user) => ({ user, states: all.get(user.id) ?? [] }))
 }
-
-/** Every rule state of every given user. The API answers for one user at a time. */
-export const statesByUser = (users) =>
-  pooled(users, async (user) => ({ user, states: await api.get('limits/states', { userId: user.id }) }))
 
 /** Loads once, keeps the old data on screen while reloading, ignores answers that arrive late. */
 export function useLoad(fn) {

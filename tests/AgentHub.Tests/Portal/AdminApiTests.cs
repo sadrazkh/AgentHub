@@ -156,7 +156,9 @@ public sealed class AdminApiTests(HubFixture hub)
         await hub.Admin.FailsAsync(400, "invalid_value", Post, "/api/limits", new { scope = 0, metric = 9, window = 1, amount = 1 });
         var rule = await hub.Admin.OkAsync(Post, "/api/limits", Limit(1, group, 12.5m));
         Assert.Equal(12.5m, rule.GetProperty("amount").GetDecimal());
-        await hub.Admin.GetAsync($"/api/limits/states?userId={userId}");
+        var states = await hub.Admin.GetAsync($"/api/limits/states?userId={userId}");
+        var all = await hub.Admin.GetAsync("/api/limits/states/all");
+        Assert.Equal(states.GetArrayLength(), all.EnumerateArray().Single(r => r.GetProperty("userId").GetInt32() == userId).GetProperty("states").GetArrayLength());
 
         var connection = (await hub.Admin.OkAsync(Post, "/api/connections", new { name, provider = 1, baseUrl = "https://x.example.com", apiKey = "key-123456", groupId = group })).GetProperty("id").GetInt32();
         await hub.Admin.FailsAsync(409, "group_in_use", Delete, $"/api/groups/{group}");

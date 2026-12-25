@@ -6,7 +6,7 @@ import { MOCK_PASSWORD, db, id, log, newKey, report, select, statesFor } from '.
 class Fail extends Error { constructor(status, code, message) { super(message); Object.assign(this, { status, code }) } }
 const need = (list, key) => list.find((x) => x.id === +key) ?? (() => { throw new Fail(404, 'not_found', 'این مورد پیدا نشد.') })()
 const pub = ({ mustChangePassword, ...u }) => u
-const meOf = (u, host) => ({ id: u.id, username: u.username, displayName: u.displayName, role: u.role, mustChangePassword: u.mustChangePassword, hasWorkspace: !!u.workspace?.enabled, portalUrl: `http://${host}`, workHost: 'work.localhost:5173' })
+const meOf = (u, host) => ({ id: u.id, username: u.username, displayName: u.displayName, role: u.role, mustChangePassword: u.mustChangePassword, hasWorkspace: !!u.workspace?.enabled, portalUrl: `http://${host}`, workHost: 'work.localhost:5173', timeZone: db.settings.timeZone, monthCalendar: db.settings.monthCalendar, weekStart: db.settings.weekStart })
 const devOf = (d) => ({ ...d, username: db.users.find((u) => u.id === d.userId)?.username })
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const pickKeys = (o, keys) => Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]]))
@@ -75,6 +75,7 @@ on('POST', 'connections/:id/test', async ({ p }) => {
   return c.id === 5 ? { ok: false, status: 401, message: 'سرویس پاسخ داد، ولی کلید را نپذیرفت.', latencyMs: 310 } : { ok: true, status: 200, message: 'اتصال برقرار است و کلید پذیرفته شد.', latencyMs: 420 }
 })
 on('GET', 'limits/states', ({ q }) => statesFor(+q.userId))
+on('GET', 'limits/states/all', () => db.users.filter((u) => u.isActive).map((u) => ({ userId: u.id, states: statesFor(u.id) })))
 
 const crud = (path, list, clean = (b) => b) => {
   if (!routes.some((r) => r.method === 'GET' && r.re.test(path))) on('GET', path, () => db[list])

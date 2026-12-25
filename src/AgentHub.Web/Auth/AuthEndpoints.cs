@@ -1,5 +1,6 @@
 using AgentHub.Core;
 using AgentHub.Core.Data;
+using AgentHub.Core.Limits;
 using AgentHub.Web.Api;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
@@ -10,7 +11,7 @@ namespace AgentHub.Web.Auth;
 public sealed record LoginBody(string? Username, string? Password);
 public sealed record ChangePasswordBody(string? Current, string? Next);
 public sealed record MeDto(int Id, string Username, string DisplayName, UserRole Role, bool MustChangePassword,
-    bool HasWorkspace, string PortalUrl, string WorkHost);
+    bool HasWorkspace, string PortalUrl, string WorkHost, string TimeZone, string MonthCalendar, DayOfWeek WeekStart);
 
 public static class AuthEndpoints
 {
@@ -21,12 +22,12 @@ public static class AuthEndpoints
     {
         api.MapPost("/auth/login", Login).WithMetadata(ApiAccess.Public);
         api.MapPost("/auth/logout", Logout).WithMetadata(ApiAccess.Public);
-        api.MapGet("/auth/me", (HttpContext ctx, IOptions<HubOptions> hub) => ToDto(ctx.Me(), hub.Value)).WithMetadata(ApiAccess.SelfAlways);
+        api.MapGet("/auth/me", (HttpContext ctx, IOptions<HubOptions> hub, ISettingsStore settings) => ToDto(ctx.Me(), hub.Value, settings.Current)).WithMetadata(ApiAccess.SelfAlways);
         api.MapPost("/auth/password", ChangePassword).WithMetadata(ApiAccess.SelfAlways);
     }
 
     private static async Task<MeDto> Login(LoginBody body, HttpContext ctx, HubDbContext db, LiveUsers users,
-        LoginLimiter limiter, IOptions<HubOptions> hub, CancellationToken ct)
+        LoginLimiter limiter, IOptions<HubOptions> hub, ISettingsStore settings, CancellationToken ct)
     {
         CheckRate(ctx, limiter);
         var name = (body.Username ?? "").Trim().ToLowerInvariant();
@@ -57,7 +58,7 @@ public static class AuthEndpoints
         await db.SaveChangesAsync(ct);
         await ctx.SignInUserAsync(user.Id, user.SecurityStamp);
         users.Forget(user.Id);
-        return ToDto((await users.GetAsync(user.Id, ct))!, hub.Value);
+        return ToDto((await users.GetAsync(user.Id, ct))!, hub.Value, settings.Current);
     }
 
     private static async Task<IResult> Logout(HttpContext ctx, LiveUsers users)
@@ -68,7 +69,7 @@ public static class AuthEndpoints
     }
 
     private static async Task<MeDto> ChangePassword(ChangePasswordBody body, HttpContext ctx, HubDbContext db, LiveUsers users,
-        LoginLimiter limiter, IOptions<HubOptions> hub, CancellationToken ct)
+        LoginLimiter limiter, IOptions<HubOptions> hub, ISettingsStore settings, CancellationToken ct)
     {
         CheckRate(ctx, limiter);
         var user = await db.Users.SingleAsync(u => u.Id == ctx.Me().Id, ct);
@@ -84,7 +85,7 @@ public static class AuthEndpoints
         await db.SaveChangesAsync(ct);
         users.Forget(user.Id);
         await ctx.SignInUserAsync(user.Id, user.SecurityStamp);
-        return ToDto((await users.GetAsync(user.Id, ct))!, hub.Value);
+        return ToDto((await users.GetAsync(user.Id, ct))!, hub.Value, settings.Current);
     }
 
     public static void RequireAcceptable(string? password)
@@ -99,6 +100,7 @@ public static class AuthEndpoints
             throw new ApiException(429, "too_many_requests", "تلاش‌های پشت سر هم زیاد شد. یک دقیقه دیگر دوباره امتحان کنید.");
     }
 
-    private static MeDto ToDto(LiveUser u, HubOptions hub) => new(u.Id, u.Username, u.DisplayName, u.Role, u.MustChangePassword,
-        u.HasWorkspace, $"{hub.PublicScheme}://{hub.PortalHost}", hub.WorkHost);
+    private static MeDto ToDto(LiveUser u, HubOptions hub, HubSettings settings) => new(u.Id, u.Username, u.DisplayName, u.Role, u.MustChangePassword,
+        u.HasWorkspace, $"{hub.PublicScheme}://{hub.PortalHost}", hub.WorkHost,
+        settings.TimeZone, settings.MonthCalendar, settings.WeekStart);
 }

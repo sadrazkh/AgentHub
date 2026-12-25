@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 
-/** Zone and calendar of the hub. Admin pages load the real values from settings. */
+/** Zone and calendar of the hub. The real values arrive with the signed-in user. */
 export const zone = reactive({ timeZone: 'Asia/Tehran', monthCalendar: 'gregorian', weekStart: 6 })
 
 const FA = 'fa-IR-u-ca-persian'

@@ -68,7 +68,7 @@ Errors: `{ "error": "code", "message": "متن فارسی" }`, 400/401/403/404/4
 Anonymous / self:
 * `POST auth/login {username,password}` -> `Me`; `POST auth/logout`; `GET auth/me` -> `Me`
 * `POST auth/password {current,next}` (min 10 chars). While `mustChangePassword`, every other call is 403 `password_change_required`.
-* `Me = {id,username,displayName,role,mustChangePassword,hasWorkspace,portalUrl,workHost}`
+* `Me = {id,username,displayName,role,mustChangePassword,hasWorkspace,portalUrl,workHost,timeZone,monthCalendar,weekStart}`
 * `GET my/limits` -> `LimitState[]`; `GET my/usage?from&to` -> `UsageReport` (only self)
 * `GET workspace` -> `{enabled,state,startedAtUtc,cpuPercent,memoryUsedMb,cpuLimit,memoryMb}`; `POST workspace/start`; `POST workspace/stop`; `POST workspace/open` -> `{url}`
 * `GET my/devices` -> `Device[]` (no key)
@@ -85,7 +85,7 @@ Admin:
   `Device = {id,userId,username,name,kind,keyPrefix,allowApiPool,allowOwnSubscription,isActive,createdUtc,lastSeenUtc}`
 * `GET/POST connections`, `PUT/DELETE connections/{id}`, `POST connections/{id}/test` -> `{ok,status,message,latencyMs}` (lists models; no paid call).
   `Connection = {id,name,provider,baseUrl,keyHint,priority,enabled,modelPatterns,modelMap:{},groupId,priceMultiplier,cooldownUntilUtc,lastError,lastErrorUtc}`; write body has optional `apiKey` (write only).
-* `GET/POST limits`, `PUT/DELETE limits/{id}`: entity fields. `GET limits/states?userId` -> `LimitState[]`
+* `GET/POST limits`, `PUT/DELETE limits/{id}`: entity fields. `GET limits/states?userId` -> `LimitState[]`; `GET limits/states/all` -> `[{userId, states: LimitState[]}]` for active users
 * `GET/POST prices`, `PUT/DELETE prices/{id}`: entity fields
 * `GET usage?from&to&userId&groupId&deviceId&provider&model&mode` -> `UsageReport`
   `UsageReport = {totals:Row, byUser:Row[], byModel:Row[], byUserModel:Row[], byDevice:Row[], byConnection:Row[], daily:Row[]}`,

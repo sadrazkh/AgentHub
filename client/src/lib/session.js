@@ -7,7 +7,7 @@ export const isAdmin = () => session.me?.role === 1
 
 export async function loadMe() {
   try {
-    session.me = await api.get('auth/me')
+    setMe(await api.get('auth/me'))
     session.checked = true
   } catch (e) {
     session.me = null
@@ -17,22 +17,17 @@ export async function loadMe() {
   }
 }
 
-let zoneLoaded = false
-/** Admin pages compute "today" and "this month" in the hub's own zone and calendar. */
-export async function loadZone() {
-  if (zoneLoaded || !isAdmin()) return
-  try {
-    applyZone(await api.get('settings'))
-  } catch { /* defaults stay; the settings page shows the real error */ }
+export function setMe(me) {
+  session.me = me
+  applyZone(me)
 }
+/** "Today" and "this month" follow the hub's own zone and calendar. */
 export function applyZone(s) {
   zone.timeZone = s.timeZone
   zone.monthCalendar = s.monthCalendar
   zone.weekStart = s.weekStart
-  zoneLoaded = true
 }
 export function clearSession() {
   session.me = null
   session.checked = true
-  zoneLoaded = false
 }

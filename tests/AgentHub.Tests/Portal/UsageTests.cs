@@ -30,7 +30,10 @@ public sealed class UsageTests(HubFixture hub)
                 Row(a, 9001, Utc(2025, 3, 10, 20, 30), AccessMode.ApiPool, "claude-x", 0.20m, 77), // 00:00 next day in Tehran
                 Row(a, 9002, Utc(2025, 3, 11, 8), AccessMode.OwnSubscription, "claude-x", 5m),
                 Row(a, 9001, Utc(2025, 3, 12, 8), AccessMode.ApiPool, "gpt-y", 0m, 78, ProviderKind.OpenAI, priced: false, estimated: true),
-                Row(b, 9003, Utc(2025, 3, 12, 9), AccessMode.ApiPool, "claude-x", 0.000000001m, 77));
+                Row(b, 9003, Utc(2025, 3, 12, 9), AccessMode.ApiPool, "claude-x", 0.000000001m, 77),
+                // Failed at the provider: no quota used, so not counted as a request.
+                new UsageRecord { AtUtc = Utc(2025, 3, 12, 9), UserId = b, DeviceId = 9003, Provider = ProviderKind.Anthropic, Mode = AccessMode.ApiPool,
+                    ConnectionId = 77, Model = "claude-x", Status = UsageStatus.UpstreamError, HttpStatus = 529 });
             await db.SaveChangesAsync();
         }
 

@@ -123,6 +123,8 @@ public sealed class AdminApiTests(HubFixture hub)
         object Body(string baseUrl, string? apiKey = null, bool enabled = true) => new { name = "c", provider = 2, baseUrl, apiKey, enabled };
         await hub.Admin.FailsAsync(400, "required", Post, "/api/connections", Body("https://one.example.com"));
         await hub.Admin.FailsAsync(400, "invalid_url", Post, "/api/connections", Body("ftp://one.example.com", "key-123456"));
+        await hub.Admin.FailsAsync(400, "personal_login", Post, "/api/connections", Body("https://one.example.com", "sk-ant-oat01-abcdefgh"));
+        await hub.Admin.FailsAsync(400, "personal_login", Post, "/api/connections", Body("https://chatgpt.com/backend-api", "key-123456"));
         var id = (await hub.Admin.OkAsync(Post, "/api/connections", Body("https://one.example.com", "key-123456"))).GetProperty("id").GetInt32();
         await hub.Admin.FailsAsync(400, "api_key_required", Put, $"/api/connections/{id}", Body("https://evil.example.com"));
         await hub.Admin.OkAsync(Put, $"/api/connections/{id}", Body("https://one.example.com/openai", enabled: false));

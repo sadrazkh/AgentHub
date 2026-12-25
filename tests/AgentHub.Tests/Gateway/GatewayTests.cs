@@ -337,6 +337,33 @@ public class GatewayTests
         if (status == 429) Assert.InRange((until!.Value - DateTime.UtcNow).TotalSeconds, 100, 121);
     }
 
+    [Theory]
+    [InlineData(402, "{}")]
+    [InlineData(400, """{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}""")]
+    public async Task An_empty_account_hands_over_to_the_next_one(int status, string error)
+    {
+        await using var empty = await FakeUpstream.StartAsync(FakeUpstream.Json(error, status));
+        await using var good = await FakeUpstream.StartAsync(FakeUpstream.Json(Reply));
+        await using var hub = await Hub.StartAsync(empty.Url, db => db.Connections.Add(Hub.Connection(9, ProviderKind.Anthropic, good.Url, "k", 200)));
+        for (var i = 0; i < 2; i++)
+        {
+            using var r = await hub.SendAsync(Messages, Body);
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        }
+        Assert.Single(empty.Requests);
+    }
+
+    [Fact]
+    public async Task An_ordinary_bad_request_is_passed_on_and_not_retried()
+    {
+        await using var up = await FakeUpstream.StartAsync(FakeUpstream.Json("""{"type":"error","error":{"message":"max_tokens"}}""", 400));
+        await using var other = await FakeUpstream.StartAsync(FakeUpstream.Json(Reply));
+        await using var hub = await Hub.StartAsync(up.Url, db => db.Connections.Add(Hub.Connection(9, ProviderKind.Anthropic, other.Url, "k", 200)));
+        using var r = await hub.SendAsync(Messages, Body);
+        Assert.Equal((HttpStatusCode.BadRequest, true), (r.StatusCode, (await r.Content.ReadAsStringAsync()).Contains("max_tokens")));
+        Assert.Empty(other.Requests);
+    }
+
     [Fact]
     public async Task An_unreachable_service_also_fails_over()
     {

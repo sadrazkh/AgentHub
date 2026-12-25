@@ -89,18 +89,22 @@ internal sealed class HubCache(
         finally { _reload.Release(); }
     }
 
+    /// <summary>A person's own login, as opposed to an API account. Those are never shared between people.</summary>
+    public static bool IsPersonalLogin(string key) => key.StartsWith("sk-ant-oat", StringComparison.Ordinal);
+    public static bool IsPersonalLogin(Uri address) =>
+        address.Host.EndsWith("chatgpt.com", StringComparison.OrdinalIgnoreCase) || address.Host.EndsWith("claude.ai", StringComparison.OrdinalIgnoreCase);
+
     private ConnectionEntry? Load(ApiConnection c)
     {
         try
         {
             var key = secrets.Decrypt(c.KeyEncrypted);
-            // sk-ant-oat... is a personal claude.ai login, which must never be shared.
-            if (key.StartsWith("sk-ant-oat", StringComparison.Ordinal)) return Reject(c, "این کلید، نشست شخصی claude.ai است و پذیرفته نمی‌شود");
+            if (IsPersonalLogin(key)) return Reject(c, "این کلید، نشست شخصی claude.ai است و پذیرفته نمی‌شود");
             var url = c.BaseUrl.Trim().TrimEnd('/');
             foreach (var suffix in (string[])["/v1beta", "/v1"])
                 if (url.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)) { url = url[..^suffix.Length]; break; }
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return Reject(c, "نشانی سرویس نامعتبر است");
-            if (uri.Host.EndsWith("chatgpt.com", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith("claude.ai", StringComparison.OrdinalIgnoreCase))
+            if (IsPersonalLogin(uri))
                 return Reject(c, "این نشانی، حساب شخصی است نه API؛ برای اتصال مشترک پذیرفته نمی‌شود");
             return new ConnectionEntry
             {
@@ -184,6 +188,7 @@ internal sealed class HubCache(
         {
             429 => retryAfter ?? TimeSpan.FromSeconds(30),
             401 => TimeSpan.FromMinutes(5),
+            402 => TimeSpan.FromMinutes(10),
             403 => TimeSpan.FromSeconds(60),
             _ => TimeSpan.FromSeconds(Math.Min(60, 5 << Math.Min(streak - 1, 4))), // passing trouble: 5s, 10s, 20s ...
         };

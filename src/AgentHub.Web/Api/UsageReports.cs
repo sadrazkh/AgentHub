@@ -50,10 +50,11 @@ public sealed record UsageReport(UsageRow Totals, IReadOnlyList<UsageRow> ByUser
 /// </summary>
 public sealed class UsageReports(HubDbContext db, ISettingsStore settings)
 {
+    // A call the provider failed uses no quota, so it is not a request here either.
     private const string Sums = """
-        COUNT(*), SUM(InputTokens), SUM(OutputTokens), SUM(CacheReadTokens), SUM(CacheWriteTokens),
+        SUM(NOT (Status = 2 AND InputTokens + OutputTokens + CacheReadTokens + CacheWriteTokens = 0)), SUM(InputTokens), SUM(OutputTokens), SUM(CacheReadTokens), SUM(CacheWriteTokens),
         SUM(CASE WHEN Mode = 1 THEN CostUsd ELSE 0 END), SUM(CASE WHEN Mode = 2 THEN CostUsd ELSE 0 END),
-        SUM(PriceKnown = 0), SUM(Estimated)
+        SUM(PriceKnown = 0 AND InputTokens + OutputTokens + CacheReadTokens + CacheWriteTokens > 0), SUM(Estimated)
         """;
 
     private sealed record Leaf(int UserId, int DeviceId, int? ConnectionId, ProviderKind Provider, string Model, AccessMode Mode, UsageRow Row);

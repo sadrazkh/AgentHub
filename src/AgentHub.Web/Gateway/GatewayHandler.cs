@@ -231,16 +231,18 @@ internal sealed partial class GatewayHandler(
                     response = await SendAsync(x, connection);
                     status = (int)response.StatusCode;
                     retryAfter = HeaderRules.RetryAfter(response, time.GetUtcNow());
+                    if (status == 400 && await IsOutOfCreditAsync(response, x.Ct)) status = 402;
                     reason = status switch
                     {
                         401 or 403 => $"سرویس کلید این اتصال را نپذیرفت (HTTP {status})",
+                        402 => "اعتبار این حساب API تمام شده است",
                         429 => "سقف نرخ یا اعتبار این اتصال پر شده است (HTTP 429)",
                         _ => $"خطای سرویس (HTTP {status})",
                     };
                 }
                 catch (Exception e) when (IsTransportError(e, x.Ct)) { reason = TransportReason(e); }
 
-                var failed = status is null or 401 or 403 or 408 or 429 or >= 500;
+                var failed = status is null or 401 or 402 or 403 or 408 or 429 or >= 500;
                 if (!failed)
                 {
                     if (judges) cache.Succeeded(connection);
@@ -261,6 +263,8 @@ internal sealed partial class GatewayHandler(
                 if (judges) Record(x, connection, status ?? 502, UsageStatus.UpstreamError, false, []);
                 if (status is null)
                     await Refuse(x, 502, "upstream_unreachable", "به سرویس هوش مصنوعی وصل نشدیم. کمی بعد دوباره تلاش کنید.", TimeSpan.FromSeconds(5), mayRetry: true);
+                else if (status == 402)
+                    await Refuse(x, 503, "connection_out_of_credit", "اعتبار حساب‌های API سازمان تمام شده است. به مدیر خبر دهید.");
                 else if (status is 401 or 403) // the caller's own key is fine; a 401 would send them to a login page
                     await Refuse(x, 503, "connection_rejected", "سرویس کلید سازمان را نپذیرفت. به مدیر خبر دهید.");
                 else
@@ -275,6 +279,14 @@ internal sealed partial class GatewayHandler(
             }
             finally { response?.Dispose(); }
         }
+    }
+
+    /// <summary>Anthropic reports an empty balance as a plain 400, which must not look like a bad request.</summary>
+    private static async Task<bool> IsOutOfCreditAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        if (response.Content.Headers.ContentLength > 64 * 1024) return false;
+        await response.Content.LoadIntoBufferAsync(ct); // stays readable for the relay
+        return (await response.Content.ReadAsStringAsync(ct)).Contains("credit balance is too low", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>One attempt without failover (own subscription). Null when an error was already written.</summary>

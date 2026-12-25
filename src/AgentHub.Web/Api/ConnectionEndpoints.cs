@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using AgentHub.Core.Data;
 using AgentHub.Core.Security;
+using AgentHub.Web.Gateway;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgentHub.Web.Api;
@@ -88,7 +89,10 @@ public static class ConnectionEndpoints
             c.KeyEncrypted = box.Encrypt(newKey);
             c.KeyHint = newKey.Length >= 12 ? "…" + newKey[^4..] : "…";
         }
-        if (newKey is not null || c.BaseUrl != url) (c.CooldownUntilUtc, c.LastError, c.LastErrorUtc) = (null, null, null);
+        if (HubCache.IsPersonalLogin(uri) || (newKey is not null && HubCache.IsPersonalLogin(newKey)))
+            throw ApiException.Invalid("personal_login", "این کلید یا نشانی، ورود شخصی یک اشتراک است و نباید مشترک شود. برای همکاران کلید API بگذارید؛ اشتراک خودتان را از بخش دستگاه‌ها وصل کنید.");
+        // Saving is also how an admin ends a pause.
+        (c.CooldownUntilUtc, c.LastError, c.LastErrorUtc) = (null, null, null);
         c.BaseUrl = url;
 
         c.Priority = Check.Range(body.Priority ?? 100, 0, 10_000, "اولویت");

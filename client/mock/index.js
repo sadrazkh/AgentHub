@@ -1,11 +1,11 @@
 // In-memory API for `npm run dev:mock` and `npm run preview:mock`. It follows docs/CONTRACT.md,
 // including the X-Requested-With rule and the error shape. Never part of a build.
 import { randomUUID } from 'node:crypto'
-import { MOCK_PASSWORD, db, id, log, newKey, report, select, statesFor } from './data.js'
+import { MOCK_PASSWORD, db, id, live, log, newKey, report, select, statesFor } from './data.js'
 
 class Fail extends Error { constructor(status, code, message) { super(message); Object.assign(this, { status, code }) } }
 const need = (list, key) => list.find((x) => x.id === +key) ?? (() => { throw new Fail(404, 'not_found', 'این مورد پیدا نشد.') })()
-const pub = ({ mustChangePassword, ...u }) => u
+const pub = ({ mustChangePassword, password, ...u }) => ({ ...u, workspace: u.workspace && { ...u.workspace, ...live(u) } })
 const meOf = (u, host) => ({ id: u.id, username: u.username, displayName: u.displayName, role: u.role, mustChangePassword: u.mustChangePassword, hasWorkspace: !!u.workspace?.enabled, portalUrl: `http://${host}`, workHost: 'work.localhost:5173', timeZone: db.settings.timeZone, monthCalendar: db.settings.monthCalendar, weekStart: db.settings.weekStart })
 const devOf = (d) => ({ ...d, username: db.users.find((u) => u.id === d.userId)?.username })
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -30,7 +30,7 @@ on('GET', 'my/usage', ({ me, q }) => report({ ...q, userId: me.id }), false)
 on('GET', 'my/devices', ({ me }) => db.devices.filter((d) => d.userId === me.id).map(devOf), false)
 on('GET', 'workspace', ({ me }) => {
   const w = me.workspace, run = w.state === 'running'
-  return { enabled: w.enabled, state: w.state, startedAtUtc: run ? new Date(Date.now() - 48e5).toISOString() : null, cpuPercent: run ? 12.4 : null, memoryUsedMb: run ? 1130 : null, cpuLimit: w.cpuLimit, memoryMb: w.memoryMb }
+  return { enabled: w.enabled, state: w.state, startedAtUtc: run ? new Date(Date.now() - 48e5).toISOString() : null, ...live(me), cpuLimit: w.cpuLimit, memoryMb: w.memoryMb }
 }, false)
 on('POST', 'workspace/start', ({ me }) => power(me, true), false)
 on('POST', 'workspace/stop', ({ me }) => power(me, false), false)

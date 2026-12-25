@@ -2,8 +2,9 @@
 // The form reads as one sentence: who, which model, how, per which window, how much.
 import { computed, ref, watch } from 'vue'
 import { api } from '../../lib/api'
-import { METRIC, MODE, PROVIDER, WINDOW, globMatch } from '../../lib/labels'
+import { METRIC, MODE, PROVIDER, WINDOW } from '../../lib/labels'
 import { priceFor, ruleSentence } from '../../lib/limits'
+import { globMatch, isGlob } from '../../lib/models'
 import { useAction } from '../../lib/ui'
 import Icon from '../../components/Icon.vue'
 import Modal from '../../components/Modal.vue'
@@ -28,7 +29,7 @@ const sentence = computed(() => (ready.value ? ruleSentence(body.value, props.wh
 // A dollar rule cannot be checked on a model without a price, so the hub refuses that model outright.
 const unpriced = computed(() => {
   if (block.value || f.value.metric !== 1) return []
-  return props.known.filter((k) => !k.name.includes('*') && (!f.value.provider || k.provider === f.value.provider) && globMatch(f.value.modelPattern || '*', k.name) && !priceFor(props.lists.prices, k.provider, k.name))
+  return props.known.filter((k) => !isGlob(k.name) && (!f.value.provider || k.provider === f.value.provider) && globMatch(f.value.modelPattern || '*', k.name) && !priceFor(props.lists.prices, k.provider, k.name))
 })
 watch([f, block], () => { error.value = '' }, { deep: true })
 const { busy, run } = useAction()

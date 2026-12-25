@@ -12,6 +12,7 @@ export const WS_STATE = {
   missing: { text: 'هنوز ساخته نشده', tone: 'idle' },
 }
 export const wsState = (s) => WS_STATE[s] ?? WS_STATE.unknown
+export const isUp = (s) => s === 'running' || s === 'starting'
 
 export const TOKEN_KINDS = [
   { key: 'inputTokens', label: 'ورودی', color: 'var(--series-1)' },
@@ -20,8 +21,15 @@ export const TOKEN_KINDS = [
   { key: 'cacheWriteTokens', label: 'نوشتن کش', color: 'var(--series-4)' },
 ]
 
-/** Case-insensitive glob, same meaning as the gateway's: * is any run, ? is one character. */
-export function globMatch(pattern, text) {
-  const re = pattern.trim().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
-  return new RegExp(`^${re}$`, 'i').test(text)
+const THING = { user: 'کاربر', group: 'گروه', device: 'دستگاه', connection: 'اتصال', limit: 'سقف', price: 'قیمت', workspace: 'فضای کاری', settings: 'تنظیمات' }
+const DONE = { create: 'ساخته شد', update: 'ویرایش شد', delete: 'حذف شد' }
+const EVENT = {
+  'login.ok': 'ورود', 'login.failed': 'ورود ناموفق', 'password.change': 'رمز خود را عوض کرد', 'user.password': 'رمز کاربر عوض شد',
+  'device.rotate': 'کلید دستگاه عوض شد', 'connection.test': 'اتصال آزمایش شد',
+  'workspace.start': 'فضای کاری روشن شد', 'workspace.stop': 'فضای کاری خاموش شد', 'workspace.idle_stop': 'فضای کاری بی‌کار خاموش شد',
+}
+/** An audit code in words; an unknown one is shown as it is. */
+export function eventText(code) {
+  const [thing, what] = code.split('.')
+  return EVENT[code] ?? (THING[thing] && DONE[what] ? `${THING[thing]} ${DONE[what]}` : code)
 }

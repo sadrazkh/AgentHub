@@ -1,5 +1,6 @@
 import { compact, exact, usd } from './format'
-import { MODE, PROVIDER, WINDOW, globMatch } from './labels'
+import { MODE, PROVIDER, WINDOW } from './labels'
+import { globMatch, isGlob } from './models'
 
 /** Keeps a Latin run in order inside a Persian sentence. */
 export const iso = (s) => `\u2066${s}\u2069`
@@ -26,6 +27,7 @@ export const ratioOf = (s) => (s.amount > 0 ? s.used / s.amount : 1)
 /** Rules people should look at: near or past the ceiling. A blocked model is a decision, not a warning. */
 export const nearLimit = (s, from = 0.8) => s.amount > 0 && s.used / s.amount >= from
 
-/** First match by longest pattern, as the gateway does. */
+/** The most specific match, as the gateway's price book does: longest without wildcards, then exact before glob. */
+const weight = (p) => p.modelPattern.replace(/[*?]/g, '').length
 export const priceFor = (prices, provider, model) =>
-  prices.filter((p) => p.provider === provider && globMatch(p.modelPattern, model)).sort((a, b) => b.modelPattern.length - a.modelPattern.length)[0]
+  prices.filter((p) => p.provider === provider && globMatch(p.modelPattern, model)).sort((a, b) => weight(b) - weight(a) || isGlob(a.modelPattern) - isGlob(b.modelPattern))[0]

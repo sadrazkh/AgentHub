@@ -46,12 +46,19 @@ export const db = {
     { id: 6, scope: 0, scopeId: null, provider: 2, modelPattern: '*', mode: null, metric: 3, window: 1, amount: 400, enabled: false, note: null },
   ].map((r) => ({ ...r, createdUtc: ago(60 * 24 * 20) })),
   prices: [
-    [1, 'claude-opus-*', 5, 25, 0.5, 6.25, 10, true], [1, 'claude-sonnet-*', 3, 15, 0.3, 3.75, 6, true], [1, 'claude-haiku-*', 1, 5, 0.1, 1.25, 2, true],
+    [1, 'claude-opus-5-6', 4, 20, 0.2, 5, 8, true], [1, 'claude-opus-5-5', 4, 20, 0.2, 5, 8, true], [1, 'claude-opus-5', 5, 25, 0.5, 6.25, 10, true],
+    [1, 'claude-sonnet-5-6', 2, 10, 0.1, 2.5, 4, true], [1, 'claude-sonnet-5-5', 2, 10, 0.1, 2.5, 4, true], [1, 'claude-haiku-5-5', 0.1, 0.5, 0.01, 0.125, 0.2, true], [1, 'claude-haiku-4-5', 1, 5, 0.1, 1.25, 2, true],
     [2, 'gpt-example', 2.5, 15, 0.25, 0, 0, false], [3, 'gemini-example-pro', 2, 12, 0.2, 0, 0, false],
   ].map(([provider, modelPattern, inputPerM, outputPerM, cacheReadPerM, cacheWritePerM, cacheWrite1hPerM, confirmed], i) => ({ id: i + 1, provider, modelPattern, inputPerM, outputPerM, cacheReadPerM, cacheWritePerM, cacheWrite1hPerM, confirmed })),
   audit: [],
   usage: [],
   sessions: new Map(),
+}
+// Live numbers as the runner gives them: null until measured, and only disk for a workspace that is off.
+const DISK = { 1: 820, 2: 6300, 3: 14200, 4: 410, 7: 96 }
+export const live = (u) => {
+  const on = u.workspace?.state === 'running'
+  return { cpuPercent: on ? 8 + u.id * 6.4 : null, memoryUsedMb: on ? 640 + u.id * 390 : null, diskUsedMb: DISK[u.id] ?? null }
 }
 export const newKey = () => 'ahk_' + randomBytes(32).toString('base64url')
 let nextId = 100

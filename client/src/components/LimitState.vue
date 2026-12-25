@@ -30,7 +30,7 @@ const left = computed(() => Math.max(0, props.s.amount - props.s.used))
   </div>
 </template>
 <style scoped>
-.ls { display: grid; gap: 6px; }
+.ls { display: grid; gap: 6px; align-content: start; }
 .top { flex-wrap: nowrap; align-items: flex-start; }
 .top strong { font-weight: 650; overflow-wrap: anywhere; }
 b { font-weight: 700; }

@@ -20,7 +20,7 @@ jobs:
         with: { dotnet-version: 10.0.x }
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - run: npm ci --no-fund --no-audit && npm run build
+      - run: npm ci --no-fund --no-audit && npm test && npm run build
         working-directory: client
       - run: dotnet test tests/AgentHub.Tests
       - run: bash deploy/tests/run.sh

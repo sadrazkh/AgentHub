@@ -9,15 +9,16 @@ import TokenBar from './TokenBar.vue'
 import Usd from './Usd.vue'
 
 const props = defineProps({ groups: Array, totals: Object, head: String, caption: String, openAll: Boolean })
+// The table scrolls sideways on a narrow screen, so what people look for comes first.
 const cols = [
+  { k: 'costUsd', t: 'هزینهٔ API' },
+  { k: 'subscriptionEquivalentUsd', t: 'معادل اشتراک', note: 'برآورد، پرداخت نشده' },
+  { k: 'totalTokens', t: 'جمع توکن' },
   { k: 'requests', t: 'درخواست' },
   { k: 'inputTokens', t: 'ورودی' },
   { k: 'outputTokens', t: 'خروجی' },
   { k: 'cacheReadTokens', t: 'خواندن کش' },
   { k: 'cacheWriteTokens', t: 'نوشتن کش' },
-  { k: 'totalTokens', t: 'جمع توکن' },
-  { k: 'costUsd', t: 'هزینهٔ API' },
-  { k: 'subscriptionEquivalentUsd', t: 'معادل اشتراک', note: 'برآورد، پرداخت نشده' },
 ]
 const sort = reactive({ k: 'totalTokens', desc: true })
 function by(k) {
@@ -72,14 +73,14 @@ const lines = computed(() => sorted.value.flatMap((g) => [{ ...g, top: true }, .
               </div>
             </div>
           </th>
+          <td class="n money"><Usd dash :v="l.row.costUsd" /></td>
+          <td class="n est"><Usd dash :v="l.row.subscriptionEquivalentUsd" /></td>
+          <td class="n total"><TokenNum :n="l.row.totalTokens" /><TokenBar :row="l.row" /></td>
           <td class="n num">{{ exact(l.row.requests) }}</td>
           <td class="n"><TokenNum :n="l.row.inputTokens" /></td>
           <td class="n"><TokenNum :n="l.row.outputTokens" /></td>
           <td class="n"><TokenNum :n="l.row.cacheReadTokens" /></td>
           <td class="n"><TokenNum :n="l.row.cacheWriteTokens" /></td>
-          <td class="n total"><TokenNum :n="l.row.totalTokens" /><TokenBar :row="l.row" /></td>
-          <td class="n money"><Usd dash :v="l.row.costUsd" /></td>
-          <td class="n est"><Usd dash :v="l.row.subscriptionEquivalentUsd" /></td>
           <td class="flags">
             <span v-if="l.row.unpricedRequests" class="tag warn" title="قیمت این مدل ثبت نشده؛ هزینهٔ این درخواست‌ها در جمع نیست">{{ faNum(l.row.unpricedRequests) }} بی‌قیمت</span>
             <span v-if="l.row.estimatedRequests" class="tag" title="پاسخ نیمه‌کاره ماند و سرویس مصرف نهایی را اعلام نکرد؛ عدد این درخواست‌ها تخمین است">{{ faNum(l.row.estimatedRequests) }} تخمینی</span>
@@ -89,14 +90,14 @@ const lines = computed(() => sorted.value.flatMap((g) => [{ ...g, top: true }, .
       <tfoot v-if="totals">
         <tr>
           <th scope="row" class="first">جمع کل</th>
+          <td class="n money"><Usd :v="totals.costUsd" /></td>
+          <td class="n est"><Usd :v="totals.subscriptionEquivalentUsd" /></td>
+          <td class="n total"><TokenNum :n="totals.totalTokens" /><TokenBar :row="totals" /></td>
           <td class="n num">{{ exact(totals.requests) }}</td>
           <td class="n"><TokenNum :n="totals.inputTokens" /></td>
           <td class="n"><TokenNum :n="totals.outputTokens" /></td>
           <td class="n"><TokenNum :n="totals.cacheReadTokens" /></td>
           <td class="n"><TokenNum :n="totals.cacheWriteTokens" /></td>
-          <td class="n total"><TokenNum :n="totals.totalTokens" /><TokenBar :row="totals" /></td>
-          <td class="n money"><Usd :v="totals.costUsd" /></td>
-          <td class="n est"><Usd :v="totals.subscriptionEquivalentUsd" /></td>
           <td class="flags"><span v-if="totals.unpricedRequests" class="tag warn">{{ faNum(totals.unpricedRequests) }} بی‌قیمت</span> <span v-if="totals.estimatedRequests" class="tag">{{ faNum(totals.estimatedRequests) }} تخمینی</span></td>
         </tr>
       </tfoot>
@@ -121,8 +122,8 @@ tbody tr:hover .first { background: var(--hover); }
 .sort small { display: block; font-weight: 400; font-size: 11.5px; }
 .total .tb { margin-top: 4px; min-width: 84px; }
 .money { font-weight: 650; }
-.est { color: var(--ink-2); font-style: normal; border-inline-start: 1px solid var(--line); }
-thead th:nth-last-child(2) { border-inline-start: 1px solid var(--line); }
+.est { color: var(--ink-2); font-style: normal; border-inline: 1px solid var(--line); }
+thead th:nth-child(3) { border-inline: 1px solid var(--line); }
 .flags { white-space: nowrap; }
 .flags .tag + .tag { margin-inline-start: 4px; }
 tfoot .first, tfoot > tr > * { font-weight: 700; background: var(--sunken); border-top: 2px solid var(--line-strong); }

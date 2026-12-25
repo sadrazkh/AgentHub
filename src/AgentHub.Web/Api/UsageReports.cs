@@ -45,8 +45,8 @@ public sealed record UsageReport(UsageRow Totals, IReadOnlyList<UsageRow> ByUser
     IReadOnlyList<UsageRow> ByUserModel, IReadOnlyList<UsageRow> ByDevice, IReadOnlyList<UsageRow> ByConnection, IReadOnlyList<UsageRow> Daily);
 
 /// <summary>
-/// Two grouped scans per report: one by every dimension except time, rolled up here (a few rows per person
-/// and model), and one by day. Usage rows themselves are never loaded.
+/// One grouped scan per report, by day and every other dimension, rolled up here (a few rows per person, model
+/// and day). Usage rows themselves are never loaded.
 /// </summary>
 public sealed class UsageReports(HubDbContext db, ISettingsStore settings)
 {
@@ -57,7 +57,16 @@ public sealed class UsageReports(HubDbContext db, ISettingsStore settings)
         SUM(PriceKnown = 0 AND InputTokens + OutputTokens + CacheReadTokens + CacheWriteTokens > 0), SUM(Estimated)
         """;
 
-    private sealed record Leaf(int UserId, int DeviceId, int? ConnectionId, ProviderKind Provider, string Model, AccessMode Mode, UsageRow Row);
+    private readonly record struct LeafKey(int UserId, int DeviceId, int? ConnectionId, ProviderKind Provider, string Model, AccessMode Mode);
+    private sealed record Leaf(LeafKey Key, UsageRow Row)
+    {
+        public int UserId => Key.UserId;
+        public int DeviceId => Key.DeviceId;
+        public int? ConnectionId => Key.ConnectionId;
+        public ProviderKind Provider => Key.Provider;
+        public string Model => Key.Model;
+        public AccessMode Mode => Key.Mode;
+    }
 
     /// <summary>
     /// Bounds are ISO times (to is exclusive) or plain dates in the hub's zone (to includes that day).
@@ -76,12 +85,20 @@ public sealed class UsageReports(HubDbContext db, ISettingsStore settings)
     public async Task<UsageReport> BuildAsync(UsageFilter filter, CancellationToken ct)
     {
         await db.Database.OpenConnectionAsync(ct);
-        var leaves = new List<Leaf>();
-        await using (var command = Command(filter, "UserId, DeviceId, ConnectionId, Provider, Model, Mode"))
+        var found = new Dictionary<LeafKey, UsageRow>();
+        var days = new Dictionary<int, UsageRow>();
+        await using (var command = Command(filter, DayExpression(filter, Zone) + ", UserId, DeviceId, ConnectionId, Provider, Model, Mode"))
         await using (var reader = await command.ExecuteReaderAsync(ct))
             while (await reader.ReadAsync(ct))
-                leaves.Add(new Leaf(reader.GetInt32(0), reader.GetInt32(1), reader.IsDBNull(2) ? null : reader.GetInt32(2),
-                    (ProviderKind)reader.GetInt32(3), reader.GetString(4), (AccessMode)reader.GetInt32(5), ReadSums(reader, 6, new UsageRow())));
+            {
+                var day = reader.GetInt32(0);
+                var key = new LeafKey(reader.GetInt32(1), reader.GetInt32(2), reader.IsDBNull(3) ? null : reader.GetInt32(3),
+                    (ProviderKind)reader.GetInt32(4), reader.GetString(5), (AccessMode)reader.GetInt32(6));
+                var sums = ReadSums(reader, 7, new UsageRow());
+                found[key] = found.TryGetValue(key, out var leaf) ? Add(leaf, sums) : sums;
+                days[day] = Add(days.GetValueOrDefault(day) ?? new UsageRow { Day = DayText(day) }, sums);
+            }
+        var leaves = found.Select(x => new Leaf(x.Key, x.Value)).ToList();
 
         var names = await NamesAsync(ct);
         return new UsageReport(
@@ -93,18 +110,12 @@ public sealed class UsageReports(HubDbContext db, ISettingsStore settings)
             // Subscription use has no connection and forms one row with a null id.
             Roll(leaves, l => l.ConnectionId ?? 0, l => l.ConnectionId is not { } id ? new UsageRow()
                 : new UsageRow { ConnectionId = id, ConnectionName = names.Connections.GetValueOrDefault(id), Provider = l.Provider }),
-            await DailyAsync(filter, ct));
+            Daily(filter, days));
     }
 
-    private async Task<List<UsageRow>> DailyAsync(UsageFilter filter, CancellationToken ct)
+    /// <summary>Empty days are included, so a chart shows them as zero instead of skipping them.</summary>
+    private List<UsageRow> Daily(UsageFilter filter, Dictionary<int, UsageRow> found)
     {
-        var found = new Dictionary<int, UsageRow>();
-        await using (var command = Command(filter, DayExpression(filter, Zone)))
-        await using (var reader = await command.ExecuteReaderAsync(ct))
-            while (await reader.ReadAsync(ct))
-                found[reader.GetInt32(0)] = ReadSums(reader, 1, new UsageRow { Day = DayText(reader.GetInt32(0)) });
-
-        // Empty days are included, so a chart shows them as zero instead of skipping them.
         var last = filter.ToUtc < DateTime.UtcNow ? filter.ToUtc : DateTime.UtcNow;
         var first = LocalDay(filter.FromUtc, Zone);
         var end = Math.Max(LocalDay(last.AddTicks(-1), Zone), found.Count == 0 ? 0 : found.Keys.Max());
@@ -182,18 +193,15 @@ public sealed class UsageReports(HubDbContext db, ISettingsStore settings)
             return Add(g, head(g.First()) with { Mode = modes.Count == 1 ? modes[0] : null });
         }).OrderByDescending(r => r.CostUsd).ThenByDescending(r => r.TotalTokens).ToList();
 
-    private static UsageRow Add(IEnumerable<Leaf> leaves, UsageRow row)
+    private static UsageRow Add(IEnumerable<Leaf> leaves, UsageRow row) => leaves.Aggregate(row, (sum, leaf) => Add(sum, leaf.Row));
+
+    private static UsageRow Add(UsageRow row, UsageRow x) => row with
     {
-        foreach (var (_, _, _, _, _, _, x) in leaves)
-            row = row with
-            {
-                Requests = row.Requests + x.Requests, InputTokens = row.InputTokens + x.InputTokens, OutputTokens = row.OutputTokens + x.OutputTokens,
-                CacheReadTokens = row.CacheReadTokens + x.CacheReadTokens, CacheWriteTokens = row.CacheWriteTokens + x.CacheWriteTokens,
-                CostUsd = row.CostUsd + x.CostUsd, SubscriptionEquivalentUsd = row.SubscriptionEquivalentUsd + x.SubscriptionEquivalentUsd,
-                UnpricedRequests = row.UnpricedRequests + x.UnpricedRequests, EstimatedRequests = row.EstimatedRequests + x.EstimatedRequests
-            };
-        return row;
-    }
+        Requests = row.Requests + x.Requests, InputTokens = row.InputTokens + x.InputTokens, OutputTokens = row.OutputTokens + x.OutputTokens,
+        CacheReadTokens = row.CacheReadTokens + x.CacheReadTokens, CacheWriteTokens = row.CacheWriteTokens + x.CacheWriteTokens,
+        CostUsd = row.CostUsd + x.CostUsd, SubscriptionEquivalentUsd = row.SubscriptionEquivalentUsd + x.SubscriptionEquivalentUsd,
+        UnpricedRequests = row.UnpricedRequests + x.UnpricedRequests, EstimatedRequests = row.EstimatedRequests + x.EstimatedRequests
+    };
 
     // ---- names, including deleted ones
 

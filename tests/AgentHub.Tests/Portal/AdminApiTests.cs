@@ -60,6 +60,42 @@ public sealed class AdminApiTests(HubFixture hub)
     }
 
     [Fact]
+    public async Task Live_use_reaches_the_admin_and_what_is_not_measured_stays_null()
+    {
+        var (client, id, name) = await hub.SignedInUserAsync(workspace: true);
+        async Task<JsonElement> InList() => (await hub.Admin.GetAsync("/api/users")).EnumerateArray()
+            .Single(u => u.GetProperty("id").GetInt32() == id).GetProperty("workspace");
+
+        var missing = await InList();
+        foreach (var field in new[] { "cpuPercent", "memoryUsedMb", "diskUsedMb" })
+            Assert.Equal(JsonValueKind.Null, missing.GetProperty(field).ValueKind);
+
+        await hub.Admin.OkAsync(Post, $"/api/users/{id}/workspace/start");
+        var running = await InList();
+        Assert.Equal(1.5, running.GetProperty("cpuPercent").GetDouble());
+        Assert.Equal(300, running.GetProperty("memoryUsedMb").GetInt32());
+        Assert.Equal(JsonValueKind.Null, running.GetProperty("diskUsedMb").ValueKind);
+        Assert.Equal(JsonValueKind.Null, (await client.GetAsync("/api/workspace")).GetProperty("diskUsedMb").ValueKind);
+
+        // A stopped workspace still takes up disk. The stop must show at once, although the list is cached.
+        hub.Runner.DiskMb[name] = 2048;
+        await hub.Admin.OkAsync(Post, $"/api/users/{id}/workspace/stop");
+        var stopped = (await hub.Admin.GetAsync($"/api/users/{id}")).GetProperty("workspace");
+        Assert.Equal("stopped", stopped.GetProperty("state").GetString());
+        Assert.Equal(JsonValueKind.Null, stopped.GetProperty("cpuPercent").ValueKind);
+        Assert.Equal(2048, stopped.GetProperty("diskUsedMb").GetInt32());
+        Assert.Equal(2048, (await client.GetAsync("/api/workspace")).GetProperty("diskUsedMb").GetInt32());
+    }
+
+    [Fact]
+    public async Task Pages_that_poll_together_share_one_call_to_the_runner()
+    {
+        var before = hub.Runner.Lists;
+        await Task.WhenAll(Enumerable.Range(0, 4).SelectMany(_ => new[] { "/api/users", "/api/host" }).Select(hub.Admin.GetAsync));
+        Assert.InRange(hub.Runner.Lists - before, 0, 1);
+    }
+
+    [Fact]
     public async Task The_last_active_admin_stays()
     {
         await using var app = hub.Create(Path.Combine(hub.DataDir, "last-admin"));

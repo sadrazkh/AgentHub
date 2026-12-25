@@ -9,7 +9,7 @@ public static class UsageEndpoints
 
     public static void Map(RouteGroupBuilder api)
     {
-        api.MapGet("/usage", ([AsParameters] Query q, UsageReports reports, CancellationToken ct) => reports.BuildAsync(ToFilter(q, reports), ct));
+        api.MapGet("/usage", ([AsParameters] Query q, UsageReports reports, ReportCache cache, CancellationToken ct) => cache.GetAsync(ToFilter(q, reports), ct));
 
         api.MapGet("/usage/export.csv", async ([AsParameters] Query q, HttpContext ctx, UsageReports reports, CancellationToken ct) =>
         {

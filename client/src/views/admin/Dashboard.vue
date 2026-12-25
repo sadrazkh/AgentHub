@@ -1,13 +1,16 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, statesByUser, useLoad } from '../../lib/api'
-import { exact, faNum, faPercent, memory, monthStart, rangeQuery, relative, ymdOf } from '../../lib/format'
+import { addDays, exact, faNum, faPercent, memory, monthStart, rangeQuery, relative, ymdOf } from '../../lib/format'
+import { isUp } from '../../lib/labels'
 import { nearLimit, ratioOf } from '../../lib/limits'
 import { confirmAsk, useAction } from '../../lib/ui'
+import { EMPTY_REPORT, joinReports } from '../../lib/usage'
 import Icon from '../../components/Icon.vue'
 import LoadState from '../../components/LoadState.vue'
 import Meter from '../../components/Meter.vue'
 import LimitState from '../../components/LimitState.vue'
+import Measured from '../../components/Measured.vue'
 import DailyChart from '../../components/DailyChart.vue'
 import StateTag from '../../components/StateTag.vue'
 import TokenBar from '../../components/TokenBar.vue'
@@ -20,7 +23,14 @@ const from = computed(() => monthStart(today.value))
 const host = useLoad(() => api.get('host'))
 const users = useLoad(() => api.get('users'))
 const day = useLoad(() => api.get('usage', rangeQuery(today.value, today.value)))
-const month = useLoad(() => api.get('usage', rangeQuery(from.value, today.value)))
+// Days that are over do not change. They are read once, and the month is that plus today,
+// because adding up a month of a busy hub on every poll would cost the server far more than everything else here.
+const past = useLoad(async () => (from.value < today.value ? api.get('usage', rangeQuery(from.value, addDays(today.value, -1))) : EMPTY_REPORT))
+const month = computed(() => ({
+  data: past.data && day.data && joinReports(past.data, day.data),
+  error: past.error ?? day.error,
+  reload: () => { past.reload(); day.reload() },
+}))
 const conns = useLoad(() => api.get('connections'))
 const settings = useLoad(() => api.get('settings'))
 const near = useLoad(async () => {
@@ -28,18 +38,26 @@ const near = useLoad(async () => {
   return list.flatMap(({ user, states }) => states.filter((s) => nearLimit(s)).map((s) => ({ user, s }))).sort((a, b) => ratioOf(b.s) - ratioOf(a.s))
 })
 
-// Every 15 s: the live numbers. Every minute: the ones that move slowly or cost more to compute.
-let timer, tick = 0
+// Every 15 s: the live numbers. Every minute: the ones that move slowly.
+let timer, tick = 0, waiting = 0, pastAt = 0
 async function refresh(all) {
+  waiting++
+  try { await load(all) } finally { waiting-- }
+}
+async function load(all) {
+  const newDay = today.value !== ymdOf()
   today.value = ymdOf()
   const jobs = [host.reload(), users.reload(), day.reload()]
-  if (all) jobs.push(month.reload(), conns.reload())
+  if (all) jobs.push(conns.reload())
+  // Once an hour as well, for a request that began before midnight and ended after it.
+  if (newDay || past.error || Date.now() - pastAt > 36e5) { pastAt = Date.now(); jobs.push(past.reload()) }
   await Promise.all(jobs)
   if (all && users.data) await near.reload()
   if (!users.data && users.error) near.error = users.error
 }
 function poll() {
-  if (document.visibilityState !== 'visible') return
+  // A server that is slow to answer does not get the next round on top.
+  if (document.visibilityState !== 'visible' || waiting) return
   refresh(++tick % 4 === 0)
 }
 const wake = () => { if (document.visibilityState === 'visible') refresh(true) }
@@ -51,7 +69,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => { clearInterval(timer); document.removeEventListener('visibilitychange', wake) })
 
-const running = computed(() => (users.data ?? []).filter((u) => ['running', 'starting'].includes(u.workspace?.state)))
+const running = computed(() => (users.data ?? []).filter((u) => isUp(u.workspace?.state)))
+const unmeasured = (w) => w.cpuPercent == null && w.memoryUsedMb == null && w.diskUsedMb == null
 const todayOf = (id) => day.data?.byUser.find((r) => r.userId === id)
 const badConns = computed(() => {
   const now = Date.now()
@@ -63,7 +82,7 @@ const diskUsed = computed(() => host.data.diskTotalGb - host.data.diskFreeGb)
 // The hub says "unknown" when the workspace runner does not answer; that must not read as "nobody".
 const blind = computed(() => (users.data ?? []).some((u) => u.workspace?.state === 'unknown'))
 const runningCount = computed(() => (Array.isArray(host.data?.running) ? host.data.running.length : host.data?.running ?? running.value.length))
-const periods = computed(() => [{ t: 'امروز', load: day, preset: 'today' }, { t: 'این ماه', load: month, preset: 'month' }])
+const periods = computed(() => [{ t: 'امروز', load: day, preset: 'today' }, { t: 'این ماه', load: month.value, preset: 'month' }])
 
 const { busy, run } = useAction()
 async function stop(u) {
@@ -121,7 +140,15 @@ async function stop(u) {
         <LoadState :load="users" :empty="!running.length" :empty-text="blind ? 'وضعیت فضاهای کاری معلوم نیست؛ سرویس اجرا پاسخ نمی‌دهد.' : 'الان فضای کاری کسی روشن نیست.'">
           <ul class="lines">
             <li v-for="u in running" :key="u.id" class="row between">
-              <RouterLink class="person" :to="`/admin/users/${u.id}`"><b>{{ u.displayName }}</b> <bdi class="mono muted">{{ u.username }}</bdi></RouterLink>
+              <div class="grow">
+                <RouterLink class="person" :to="`/admin/users/${u.id}`"><b>{{ u.displayName }}</b> <bdi class="mono muted">{{ u.username }}</bdi></RouterLink>
+                <p v-if="unmeasured(u.workspace)" class="small use">مصرفش هنوز اندازه‌گیری نشده</p>
+                <p v-else class="row small use">
+                  <span>پردازنده <Measured percent :v="u.workspace.cpuPercent" /></span>
+                  <span>حافظه <Measured :v="u.workspace.memoryUsedMb" /><template v-if="u.workspace.memoryUsedMb != null"> از <span class="num">{{ memory(u.workspace.memoryMb) }}</span></template></span>
+                  <span>دیسک <Measured :v="u.workspace.diskUsedMb" /></span>
+                </p>
+              </div>
               <span class="row">
                 <span v-if="todayOf(u.id)" class="small muted">امروز <TokenNum :n="todayOf(u.id).totalTokens" /> توکن</span>
                 <StateTag :state="u.workspace.state" />
@@ -165,5 +192,5 @@ article h2 a { color: inherit; text-decoration: none; } article h2 a:hover { tex
 .warnline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--warn); } .warnline a { color: inherit; }
 .host { display: grid; gap: 14px; } .host > div { display: grid; gap: 5px; }
 .live { border-top: 1px solid var(--line); padding-top: 14px; grid-template-columns: 1fr auto; } .live b { font-size: 16px; }
-.person { color: var(--ink); text-decoration: none; } .person:hover { text-decoration: underline; }
+.use { color: var(--ink-2); gap: 2px 14px; } .person { color: var(--ink); text-decoration: none; } .person:hover { text-decoration: underline; }
 </style>

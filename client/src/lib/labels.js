@@ -12,6 +12,7 @@ export const WS_STATE = {
   missing: { text: 'هنوز ساخته نشده', tone: 'idle' },
 }
 export const wsState = (s) => WS_STATE[s] ?? WS_STATE.unknown
+export const isUp = (s) => s === 'running' || s === 'starting'
 
 export const TOKEN_KINDS = [
   { key: 'inputTokens', label: 'ورودی', color: 'var(--series-1)' },
@@ -19,9 +20,3 @@ export const TOKEN_KINDS = [
   { key: 'cacheReadTokens', label: 'خواندن کش', color: 'var(--series-3)' },
   { key: 'cacheWriteTokens', label: 'نوشتن کش', color: 'var(--series-4)' },
 ]
-
-/** Case-insensitive glob, same meaning as the gateway's: * is any run, ? is one character. */
-export function globMatch(pattern, text) {
-  const re = pattern.trim().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')
-  return new RegExp(`^${re}$`, 'i').test(text)
-}

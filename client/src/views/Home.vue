@@ -2,13 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, useLoad } from '../lib/api'
 import { session } from '../lib/session'
-import { faPercent, memory, rangeQuery, relative } from '../lib/format'
+import { memory, rangeQuery } from '../lib/format'
 import { toast, useAction } from '../lib/ui'
 import Icon from '../components/Icon.vue'
 import Spinner from '../components/Spinner.vue'
 import StateTag from '../components/StateTag.vue'
 import LoadState from '../components/LoadState.vue'
 import LimitState from '../components/LimitState.vue'
+import Measured from '../components/Measured.vue'
 import RangePicker, { makeRange } from '../components/RangePicker.vue'
 import DailyChart from '../components/DailyChart.vue'
 import UsageTable from '../components/UsageTable.vue'
@@ -92,11 +93,14 @@ async function start() {
         <p v-if="opening && !running" class="hint" role="status">بار اول ممکن است تا یک دقیقه طول بکشد. صفحه را نبندید.</p>
         <div v-if="ws.data" class="row state">
           <StateTag :state="ws.data.state" />
-          <span v-if="running && ws.data.memoryUsedMb != null" class="muted small">پردازنده {{ faPercent((ws.data.cpuPercent ?? 0) / 100) }}، حافظه <span class="num">{{ memory(ws.data.memoryUsedMb) }}</span> از <span class="num">{{ memory(ws.data.memoryMb) }}</span></span>
           <button v-if="running" class="btn quiet sm" type="button" :disabled="busy" @click="stop"><Icon name="stop" :size="14" />خاموش کن</button>
           <button v-else-if="ws.data.enabled && !opening" class="btn quiet sm" type="button" :disabled="busy" @click="start"><Spinner v-if="busy === 'start'" />فقط روشن کن</button>
         </div>
-        <p v-else-if="ws.error" class="small err" role="alert">وضعیت خوانده نشد: {{ ws.error.message }}</p>
+        <p v-if="ws.data?.enabled && (running || ws.data.diskUsedMb != null)" class="row state small muted">
+          <template v-if="running"><span>پردازنده <Measured percent :v="ws.data.cpuPercent" /></span><span>حافظه <Measured :v="ws.data.memoryUsedMb" /><template v-if="ws.data.memoryUsedMb != null"> از <span class="num">{{ memory(ws.data.memoryMb) }}</span></template></span></template>
+          <span>دیسک <Measured :v="ws.data.diskUsedMb" /></span>
+        </p>
+        <p v-if="!ws.data && ws.error" class="small err" role="alert">وضعیت خوانده نشد: {{ ws.error.message }}</p>
       </div>
       <div v-if="problem" class="note full" :class="['host_full', 'too_many_running'].includes(problem.code) ? 'warn' : 'bad'" role="alert">
         <Icon name="warn" />

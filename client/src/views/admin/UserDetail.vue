@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api, useLoad } from '../../lib/api'
 import { session } from '../../lib/session'
 import { dateTime, faNum, memory, rangeQuery, relative } from '../../lib/format'
-import { DEVICE_KIND, ROLE } from '../../lib/labels'
+import { DEVICE_KIND, ROLE, isUp } from '../../lib/labels'
 import { ratioOf } from '../../lib/limits'
 import { confirmAsk, useAction } from '../../lib/ui'
 import Icon from '../../components/Icon.vue'
@@ -12,6 +12,7 @@ import Modal from '../../components/Modal.vue'
 import Spinner from '../../components/Spinner.vue'
 import LoadState from '../../components/LoadState.vue'
 import LimitState from '../../components/LimitState.vue'
+import Measured from '../../components/Measured.vue'
 import StateTag from '../../components/StateTag.vue'
 import RangePicker, { makeRange } from '../../components/RangePicker.vue'
 import DailyChart from '../../components/DailyChart.vue'
@@ -72,9 +73,11 @@ const saved = () => { editing.value = false; load.reload(); states.reload() }
           <div class="panel-body stack-sm">
             <p v-if="!u.workspace" class="muted">این کاربر فضای کاری ندارد. از «ویرایش» می‌توانید برایش بسازید.</p>
             <template v-else>
-              <dl class="kv"><dt>سقف پردازنده</dt><dd>{{ faNum(u.workspace.cpuLimit) }} هسته</dd><dt>سقف حافظه</dt><dd><span class="num">{{ memory(u.workspace.memoryMb) }}</span></dd></dl>
+              <dl class="kv"><dt>سقف پردازنده</dt><dd>{{ faNum(u.workspace.cpuLimit) }} هسته</dd><dt>سقف حافظه</dt><dd><span class="num">{{ memory(u.workspace.memoryMb) }}</span></dd>
+                <template v-if="u.workspace.state === 'running'"><dt>مصرف پردازنده</dt><dd><Measured percent :v="u.workspace.cpuPercent" /><span v-if="u.workspace.cpuPercent != null" class="muted"> از سقفش</span></dd><dt>مصرف حافظه</dt><dd><Measured :v="u.workspace.memoryUsedMb" /></dd></template>
+                <dt>فضای دیسک</dt><dd><Measured :v="u.workspace.diskUsedMb" /></dd></dl>
               <p v-if="!u.workspace.enabled" class="note"><Icon name="lock" />فضای کاری بسته است؛ فایل‌ها سر جایشان هستند.</p>
-              <div v-else><button v-if="u.workspace.state === 'running'" class="btn" type="button" :disabled="!!busy" @click="power(false)"><Spinner v-if="busy === 'power'" /><Icon v-else name="stop" :size="15" />خاموش کن</button><button v-else class="btn" type="button" :disabled="!!busy || !u.isActive" @click="power(true)"><Spinner v-if="busy === 'power'" /><Icon v-else name="play" :size="15" />روشن کن</button></div>
+              <div v-else><button v-if="isUp(u.workspace.state)" class="btn" type="button" :disabled="!!busy" @click="power(false)"><Spinner v-if="busy === 'power'" /><Icon v-else name="stop" :size="15" />خاموش کن</button><button v-else class="btn" type="button" :disabled="!!busy || !u.isActive" @click="power(true)"><Spinner v-if="busy === 'power'" /><Icon v-else name="play" :size="15" />روشن کن</button></div>
             </template>
           </div></section>
         <section class="panel"><div class="panel-head"><h2>حساب و دستگاه‌ها</h2><RouterLink class="small" :to="{ path: '/admin/devices', query: { userId: id } }">مدیریت کلیدها</RouterLink></div>

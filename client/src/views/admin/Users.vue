@@ -3,10 +3,11 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, useLoad } from '../../lib/api'
 import { faNum, monthStart, rangeQuery, relative, dateTimeFull, ymdOf } from '../../lib/format'
-import { ROLE } from '../../lib/labels'
+import { ROLE, isUp } from '../../lib/labels'
 import { useAction } from '../../lib/ui'
 import Icon from '../../components/Icon.vue'
 import LoadState from '../../components/LoadState.vue'
+import Measured from '../../components/Measured.vue'
 import Spinner from '../../components/Spinner.vue'
 import StateTag from '../../components/StateTag.vue'
 import TokenNum from '../../components/TokenNum.vue'
@@ -53,13 +54,14 @@ function saved(id) {
                 <th scope="row"><RouterLink :to="`/admin/users/${u.id}`" class="name">{{ u.displayName }}</RouterLink><div class="row tight"><bdi class="mono muted">{{ u.username }}</bdi><span v-if="u.role === 1" class="tag accent">{{ ROLE[1] }}</span><span v-if="!u.isActive" class="tag">غیرفعال</span></div></th>
                 <td>{{ groupName(u.groupId) ?? '–' }}</td>
                 <td><div v-if="u.workspace?.enabled" class="row nowrap flat"><StateTag :state="u.workspace.state" />
-                  <button v-if="u.workspace.state === 'running'" class="btn quiet sm icon" type="button" :disabled="busy !== null" :aria-label="`خاموش کردن فضای ${u.displayName}`" title="خاموش کن" @click="power(u, false)"><Spinner v-if="busy === u.id" /><Icon v-else name="stop" :size="15" /></button>
+                  <button v-if="isUp(u.workspace.state)" class="btn quiet sm icon" type="button" :disabled="busy !== null" :aria-label="`خاموش کردن فضای ${u.displayName}`" title="خاموش کن" @click="power(u, false)"><Spinner v-if="busy === u.id" /><Icon v-else name="stop" :size="15" /></button>
                   <button v-else class="btn quiet sm icon" type="button" :disabled="busy !== null || !u.isActive" :aria-label="`روشن کردن فضای ${u.displayName}`" title="روشن کن" @click="power(u, true)"><Spinner v-if="busy === u.id" /><Icon v-else name="play" :size="15" /></button></div>
-                  <span v-else class="muted">{{ u.workspace ? 'بسته' : 'ندارد' }}</span></td>
+                  <span v-else class="muted">{{ u.workspace ? 'بسته' : 'ندارد' }}</span>
+                  <div v-if="u.workspace && (u.workspace.diskUsedMb != null || u.workspace.state !== 'missing')" class="small">دیسک <Measured :v="u.workspace.diskUsedMb" /></div></td>
                 <td class="n"><TokenNum v-if="usage.data" :n="rowOf(u.id)?.totalTokens ?? 0" /><span v-else class="muted">…</span></td>
                 <td class="n"><Usd v-if="usage.data" dash :v="rowOf(u.id)?.costUsd ?? 0" /><span v-else class="muted">…</span></td>
                 <td class="nowrap" :title="dateTimeFull(u.lastLoginUtc)">{{ relative(u.lastLoginUtc) }}</td>
-                <td class="end"><button class="btn quiet sm" type="button" @click="form = { user: u }"><Icon name="edit" :size="15" />ویرایش</button></td>
+                <td class="end"><button class="btn quiet sm icon" type="button" title="ویرایش" :aria-label="`ویرایش ${u.displayName}`" @click="form = { user: u }"><Icon name="edit" :size="15" /></button></td>
               </tr>
             </tbody>
           </table>
@@ -70,6 +72,6 @@ function saved(id) {
   </div>
 </template>
 <style scoped>
-table { min-width: 880px; } .find { max-width: 300px; } .name { font-weight: 650; color: var(--ink); text-decoration: none; } .name:hover { color: var(--accent-ink); text-decoration: underline; }
+table { min-width: 720px; } .name { white-space: nowrap; } .find { max-width: 300px; } .name { font-weight: 650; color: var(--ink); text-decoration: none; } .name:hover { color: var(--accent-ink); text-decoration: underline; }
 .tight { gap: 6px; } .flat { flex-wrap: nowrap; } .off .name { color: var(--ink-3); }
 </style>

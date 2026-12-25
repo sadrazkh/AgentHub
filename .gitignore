@@ -1,0 +1,12 @@
+bin/
+obj/
+node_modules/
+.vs/
+*.user
+/data/
+/deploy/data/
+/deploy/.env
+*.db
+*.db-shm
+*.db-wal
+src/AgentHub.Web/wwwroot/app/

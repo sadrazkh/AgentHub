@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AgentHub.Core/AgentHub.Core.csproj" />
+    <Project Path="src/AgentHub.Runner/AgentHub.Runner.csproj" />
+    <Project Path="src/AgentHub.Web/AgentHub.Web.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AgentHub.Tests/AgentHub.Tests.csproj" />
+  </Folder>
+</Solution>

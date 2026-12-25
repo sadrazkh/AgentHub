@@ -23,6 +23,8 @@ KEY_HEADER = "X-AgentHub-Key"
 COMPRESSION = "enable_request_compression"
 # Path the CLIs see, also when this script runs against a test home.
 KEY_PATH_IN_WORKSPACE = "/home/dev/.agenthub/key"
+# On disk: /tmp counts against the workspace's memory, and agy may unpack about 1 GB. The entrypoint empties it.
+AGY_TEMP = {"name": "TMPDIR", "value": "/home/dev/.cache/agy-tmp", "sensitive": False}
 
 
 def warn(message):
@@ -229,6 +231,7 @@ HUB_INSTANCES = {
         "displayName": "Antigravity – هاب (Hub API)",
         "enabled": True,
         "config": {"authMethod": "gemini-api-key"},
+        "environment": [AGY_TEMP],
     },
 }
 
@@ -251,6 +254,7 @@ OWN_INSTANCES = {
         "displayName": "Antigravity – حساب گوگل خودم، بدون شمارش (My account, not metered)",
         "enabled": False,
         "config": {"authMethod": "oauth-personal"},
+        "environment": [AGY_TEMP],
     },
 }
 

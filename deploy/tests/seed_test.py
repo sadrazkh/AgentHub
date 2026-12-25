@@ -45,6 +45,7 @@ class SeedTest(unittest.TestCase):
     def snapshot(self):
         return {str(p.relative_to(self.home)): p.read_bytes() for p in self.home.rglob("*") if p.is_file()}
 
+    AGY_TEMP = {"name": "TMPDIR", "value": "/home/dev/.cache/agy-tmp", "sensitive": False}
     CLAUDE, CODEX, T3 = ".claude/settings.json", ".codex/config.toml", ".t3/userdata/settings.json"
 
     def test_api_only(self):
@@ -61,7 +62,8 @@ class SeedTest(unittest.TestCase):
         instances = self.json(self.T3)["providerInstances"]
         self.assertEqual(set(instances), {"claudeAgent", "codex", "antigravity"})
         self.assertEqual(instances["antigravity"]["config"], {"authMethod": "gemini-api-key", "apiKey": "ahk_one"})
-        self.assertEqual(instances["antigravity"]["environment"], [{"name": "GOOGLE_GEMINI_BASE_URL", "value": GW + "/gemini", "sensitive": False}])
+        self.assertEqual(instances["antigravity"]["environment"], [
+            {"name": "GOOGLE_GEMINI_BASE_URL", "value": GW + "/gemini", "sensitive": False}, self.AGY_TEMP])
         self.assertEqual(self.json(".gemini/antigravity-cli/settings.json"), {"modelProvider": "gemini"})
         self.assertFalse(self.path(".claude-own").exists() or self.path(".codex-own").exists())
 
@@ -78,6 +80,7 @@ class SeedTest(unittest.TestCase):
         self.assertEqual(instances["claudeAgent_own"]["config"]["homePath"], "~/.claude-own")
         self.assertEqual(instances["codex_own"]["config"]["homePath"], "~/.codex-own")
         self.assertFalse(instances["antigravity_own"]["enabled"])
+        self.assertEqual(instances["antigravity_own"]["environment"], [self.AGY_TEMP])
 
         self.path(".claude-own/.credentials.json").write_text("{}", encoding="utf-8")
         self.seed(own=False)
@@ -124,7 +127,7 @@ class SeedTest(unittest.TestCase):
         self.assertEqual((t3_settings["defaultRuntimeMode"], instances["claudeAgent"]["displayName"]), ("approval-required", "نام من"))
         self.assertNotIn("codex", instances)
         self.assertEqual(instances["antigravity"]["config"]["apiKey"], "ahk_two")
-        self.assertEqual([e["name"] for e in instances["antigravity"]["environment"]], ["GOOGLE_GEMINI_BASE_URL", "X"])
+        self.assertEqual([e["name"] for e in instances["antigravity"]["environment"]], ["GOOGLE_GEMINI_BASE_URL", "TMPDIR", "X"])
         self.assertEqual(self.json(".claude-own/settings.json")["env"]["ANTHROPIC_CUSTOM_HEADERS"], "X-AgentHub-Key: ahk_two\nX-Mine: 1")
         config = self.toml(self.CODEX)
         self.assertEqual((config["model"], config["model_providers"]["agenthub"]["base_url"]), ("mine", GW + "/openai/v1"))

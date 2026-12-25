@@ -80,7 +80,7 @@ public class PureTests
         Assert.True(h.OomScoreAdj > 0);
         Assert.True(h.CPUShares < 1024);
         Assert.True(h.Init);
-        Assert.Contains("size=1024m", h.Tmpfs!["/tmp"]);
+        Assert.Equal("rw,exec,nosuid,nodev,mode=1777,size=1024m", h.Tmpfs!["/tmp"]);
         Assert.Equal("10m", h.LogConfig!.Config!["max-size"]);
         Assert.True(h.PortBindings is null or { Count: 0 });
         Assert.Contains("AGENTHUB_GATEWAY_URL=http://hub:8080/gw", c.Env!);

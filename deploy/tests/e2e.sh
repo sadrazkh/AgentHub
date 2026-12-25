@@ -54,15 +54,25 @@ for user in sara reza; do
 done
 
 echo "Workspace in the browser"
-url="$(api sara.jar POST workspace/open | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')"
+open_url() { api sara.jar POST "workspace/open$1" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p'; }
+# The work host keeps a value in this browser and sends it to the panel, which gives a ticket for this browser only.
+back="$(curl -ksS -b work.jar -c work.jar -o /dev/null -w '%{redirect_url}' "$(open_url '')")"
+has "the work host asks the panel" "^$HUB/open?state=." "$back"
+url="$(open_url "?state=${back#*state=}")"
 for _ in $(seq 10); do # the hub's own waiting page is also a 200
   page="$(curl -ksSL -b work.jar -c work.jar -w '\nstatus=%{http_code} type=%{content_type} url=%{url_effective}\n' "$url")"
   ! grep -q "url=$WORK/pair" <<<"$page" || break
+  url="$WORK/__hub/enter" # the ticket works once; the cookie is there now
   sleep 2
 done
 has "opens T3 Code" "status=200 type=text/html.* url=$WORK/pair" "$page"
 has "stays open" 'status=200' "$(curl -ksS -b work.jar -o /dev/null -w 'status=%{http_code}' "$WORK/")"
 has "is closed without a sign-in" 'status=\(302\|303\|401\|403\)' "$(curl -ksS -o /dev/null -w 'status=%{http_code}' "$WORK/")"
+
+has "T3 Code answers" environmentId "$(inside sara 'curl -s -m 5 http://127.0.0.1:3773/.well-known/t3/environment' || true)"
+# T3 Code moves a key out of a settings file it accepts, and leaves a file it rejects as it is.
+has "it accepted the prepared settings" accepted "$(inside sara '[ -s "$T3CODE_HOME/userdata/settings.json" ] && ! grep -qF "$(cat ~/.agenthub/key)" "$T3CODE_HOME/userdata/settings.json" && echo accepted' || true)"
+has "programs run from /tmp" runs "$(inside sara 'printf "#!/bin/sh\necho runs\n" >/tmp/x && chmod +x /tmp/x && /tmp/x' || true)"
 
 echo "CLIs"
 has "Claude Code" PONG-CLAUDE "$(inside sara 'claude -p ping --model claude-sonnet-5-6' || true)"

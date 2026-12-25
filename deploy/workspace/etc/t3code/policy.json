@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "organization": "AgentHub",
+  "settings": {
+    "enableProviderUpdateChecks": { "value": false, "locked": false },
+    "keepAwakeWhileAgentsWork": { "value": false, "locked": false },
+    "addProjectBaseDirectory": { "value": "/home/dev/projects", "locked": false }
+  },
+  "limits": {
+    "connect": false,
+    "telemetry": false,
+    "updates": { "mode": "off" }
+  }
+}

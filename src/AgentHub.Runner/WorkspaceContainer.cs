@@ -29,7 +29,8 @@ public static class WorkspaceContainer
             Image = options.WorkspaceImage,
             Hostname = $"ws-{username}",
             User = $"{spec.LinuxUid}:{spec.LinuxUid}",
-            WorkingDir = $"{Home}/projects",
+            // Not ~/projects: Docker would create a missing working folder inside the home as root.
+            WorkingDir = Home,
             // The key is not here: `docker inspect` shows the environment. HomeFiles delivers it.
             Env =
             [

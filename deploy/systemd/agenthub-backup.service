@@ -1,0 +1,15 @@
+# Daily backup without stopping anything. Change /opt/agenthub if you installed elsewhere, then:
+#   (umask 077; openssl rand -base64 24 > /etc/agenthub-backup.pass)     and keep a copy of it on another machine
+#   cp deploy/systemd/agenthub-backup.* /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now agenthub-backup.timer
+[Unit]
+Description=AgentHub backup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agenthub/deploy/agenthub.sh backup --online --keep 7 --passphrase-file /etc/agenthub-backup.pass
+Nice=15
+IOSchedulingClass=idle
+CPUWeight=20

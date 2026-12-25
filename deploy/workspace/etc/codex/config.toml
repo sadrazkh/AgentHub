@@ -1,0 +1,5 @@
+# Defaults for every Codex home in this image; ~/.codex/config.toml wins over them.
+check_for_update_on_startup = false
+
+[analytics]
+enabled = false

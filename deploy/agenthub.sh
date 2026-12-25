@@ -116,6 +116,22 @@ wait_healthy() {
   done
 }
 
+# Caddy opens its port a moment before it can speak TLS, and the first certificate takes a while. Without a DNS record
+# there is none, which is no reason to stop.
+wait_https() {
+  local name left="${AGENTHUB_TLS_WAIT:-30}"
+  [ "$(env_get PUBLIC_SCHEME)" != http ] || return 0
+  for name in "$(env_get PORTAL_HOST)" "$(env_get WORK_HOST)"; do
+    while :; do
+      ! timeout 5 openssl s_client -connect 127.0.0.1:443 -servername "$name" </dev/null >/dev/null 2>&1 || continue 2
+      [ "$left" -gt 0 ] || break
+      left=$((left - 1))
+      sleep 1
+    done
+    warn "https://$name has no certificate yet. Its DNS record must point to this server, with ports 80 and 443 open. See: docker logs agenthub-caddy-1"
+  done
+}
+
 # The hub goes first, or it would start workspaces again.
 stop_everything() {
   local ids
@@ -134,6 +150,7 @@ start_everything() {
   apply_firewall && install_firewall_unit || true
   compose up -d --no-build
   wait_healthy
+  wait_https
   # Only the ones this run stopped; the hub starts the others when their user comes back.
   if [ "${#STOPPED_WORKSPACES[@]}" -gt 0 ]; then
     docker start "${STOPPED_WORKSPACES[@]}" >/dev/null || warn "some workspaces did not start; the hub starts them on demand"
@@ -305,7 +322,7 @@ finish_install() {
   portal="$(env_get PORTAL_HOST)"
   # Only an empty database reads it. The hub is recreated so it does not stay in the container's environment either.
   env_set BOOTSTRAP_ADMIN_PASSWORD ""
-  (compose up -d --no-build && wait_healthy) || code=$?
+  (compose up -d --no-build && wait_healthy && wait_https) || code=$?
 
   say ""
   say "AgentHub is running."
@@ -482,6 +499,7 @@ EOF
   } | encrypt >"$file"
 }
 
+# shellcheck disable=SC2120 # main passes the arguments
 cmd_backup() {
   local file="" online=0 keep=0
   while [ $# -gt 0 ]; do

@@ -71,6 +71,7 @@ cat >"$WORK/bin/iptables-restore" <<'EOF'
 [ "$*" = "-w --noflush" ] && [ ! -e "$STATE/iptables-fails" ] || exit 1
 cat >"$STATE/${SERVER:-old}.rules"
 EOF
+printf '#!/bin/bash\n[ "$1" != s_client ] || { [ ! -e "$STATE/no-tls" ]; exit; }\nexec "%s" "$@"\n' "$(command -v openssl)" >"$WORK/bin/openssl"
 printf '#!/bin/bash\necho "systemctl $*" >>"$LOG"\n' >"$WORK/bin/systemctl"
 printf '#!/bin/bash\n[ "$1" != -n ] || shift\nexec "$@"\n' >"$WORK/bin/sudo"
 cat >"$WORK/bin/native" <<'EOF'
@@ -185,6 +186,10 @@ passes "AgentHub starts all the same" "$AH" start
 check "with a warning" grep -q "^Warning: iptables refused" "$WORK/out"
 rm "$STATE/iptables-fails"
 rmdir "$AGENTHUB_SYSTEMD_RUN"
+touch "$STATE/no-tls"
+passes "a start without a certificate" env AGENTHUB_TLS_WAIT=1 "$AH" start
+check "says that DNS may be missing" grep -q "has no certificate yet" "$WORK/out"
+rm "$STATE/no-tls"
 passes "a start without systemd" "$AH" start
 check "says what to do after a reboot" grep -q "no systemd here" "$WORK/out"
 mkdir "$AGENTHUB_SYSTEMD_RUN"
@@ -231,7 +236,7 @@ mkdir -p "$WORK/backups"
 for day in 01 02 03; do touch "$WORK/backups/agenthub-online-202601$day-030000.tar.gz.enc"{,.sha256}; done
 touch "$WORK/backups/agenthub-full-20250101-000000.tar.gz.enc"
 passes "backup --keep 2" "$AH" backup --online --keep 2
-check "keeps the newest two and other kinds" test "$(ls "$WORK/backups" | grep -c 'enc$')" = 3 -a -e "$WORK/backups/agenthub-online-20260103-030000.tar.gz.enc" -a -e "$WORK/backups/agenthub-full-20250101-000000.tar.gz.enc"
+check "keeps the newest two and other kinds" test "$(find "$WORK/backups" -name '*.enc' | wc -l)" -eq 3 -a -e "$WORK/backups/agenthub-online-20260103-030000.tar.gz.enc" -a -e "$WORK/backups/agenthub-full-20250101-000000.tar.gz.enc"
 
 echo "Restore"
 new_site "$WORK/second"

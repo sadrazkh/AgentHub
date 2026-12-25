@@ -17,6 +17,7 @@ public sealed record TokenUsage
     /// <summary>Speed tier or region surcharge reported by the provider. 1 = standard.</summary>
     public decimal RateFactor { get; init; } = 1m;
     public long WebSearches { get; init; }
+    public long FileSearches { get; init; }
 
     public long Prompt => Input + CacheRead + CacheWrite;
     public long Total => Prompt + Output;
@@ -43,7 +44,6 @@ public sealed class PriceBook(IEnumerable<ModelPrice> prices)
         var perMillion =
             (u.Input * p.InputPerM + u.CacheRead * p.CacheReadPerM + shortWrites * p.CacheWritePerM + u.CacheWriteLong * p.CacheWrite1hPerM) * input
             + u.Output * p.OutputPerM * output;
-        var searches = provider == ProviderKind.Anthropic ? u.WebSearches * PriceRules.AnthropicWebSearchUsd : 0m;
-        return (perMillion / 1_000_000m * u.RateFactor + searches) * multiplier;
+        return (perMillion / 1_000_000m * u.RateFactor + PriceRules.ToolFees(provider, u)) * multiplier;
     }
 }

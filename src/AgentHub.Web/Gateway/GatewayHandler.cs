@@ -345,7 +345,7 @@ internal sealed partial class GatewayHandler(
         var status = (int)response.StatusCode;
         var ok = status < 300;
         var metered = upstreamModel is not null && x.Call.Operation == GatewayOperation.Generate;
-        var parser = metered && ok ? UsageParser.For(x.Call.Provider, x.Model, upstreamModel!, x.TextBytes) : null;
+        var parser = metered && ok ? UsageParser.For(x.Call.Provider, x.Model, upstreamModel!, x.TextBytes, time.GetUtcNow().UtcDateTime) : null;
         using var meter = parser is null ? null
             : new ResponseMeter(parser, response.Content.Headers.ContentType?.MediaType?.Equals("text/event-stream", StringComparison.OrdinalIgnoreCase) == true);
 

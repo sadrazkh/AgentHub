@@ -11,7 +11,7 @@ The [Persian README](../README.md) is the full guide. [CONTRACT.md](CONTRACT.md)
 You need 64-bit Linux, Docker 25 or newer with Compose, `git`, `openssl`, `rsync`, ports 80 and 443, and two DNS names pointing to the server. As an estimate, plan 8 GB of memory and 4 cores for two or three people working at once, and 32 GB and 8 to 12 cores for ten.
 
 ```bash
-sudo git clone <REPOSITORY_URL> /opt/agenthub
+sudo git clone https://github.com/sadrazkh/AgentHub.git /opt/agenthub
 sudo /opt/agenthub/deploy/agenthub.sh install --portal-host hub.example.com --work-host code.example.com
 ```
 

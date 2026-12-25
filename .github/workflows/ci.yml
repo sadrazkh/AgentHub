@@ -1,0 +1,39 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 10.0.x }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci --no-fund --no-audit && npm run build
+        working-directory: client
+      - run: dotnet test tests/AgentHub.Tests
+      - run: bash deploy/tests/run.sh
+      - run: shellcheck -S warning deploy/agenthub.sh deploy/healthcheck.sh deploy/workspace/entrypoint.sh deploy/tests/*.sh
+
+  # A real installation on this machine: images, TLS, T3 Code, the three CLIs, backup and restore.
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo bash deploy/tests/e2e.sh
+      - if: failure()
+        run: |
+          sudo docker ps -a
+          for c in agenthub-hub agenthub-runner agenthub-caddy-1 ah-ws-sara; do echo "== $c"; sudo docker logs --tail 80 "$c" 2>&1 || true; done

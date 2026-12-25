@@ -12,6 +12,9 @@ const envWhere = (win) =>
 const home = (win, path) => (win ? '%USERPROFILE%\\' + path.replaceAll('/', '\\') : '~/' + path)
 const json = (o) => JSON.stringify(o, null, 2)
 
+// The hub reads each request to count it, so Codex must send it uncompressed.
+const codexFeatures = '\n\n[features]\nenable_request_compression = false'
+
 export function setup({ tool, mode, win, base, key }) {
   const own = mode === 2
   if (tool === 'claude') {
@@ -36,7 +39,7 @@ export function setup({ tool, mode, win, base, key }) {
       return {
         about: 'درخواست‌ها با API سازمان انجام می‌شود و هزینه‌اش پای سازمان است. ورود با حساب لازم نیست.',
         steps: [
-          { title: 'خط model_provider باید بالای فایل و پیش از هر بخش [..] باشد', file, code: `model_provider = "agenthub"\n\n[model_providers.agenthub]\nname = "AgentHub"\nbase_url = "${base}/openai/v1"\nwire_api = "responses"\nenv_key = "AGENTHUB_KEY"` },
+          { title: 'خط model_provider باید بالای فایل و پیش از هر بخش [..] باشد؛ اگر بخش [features] از قبل هست، فقط خط زیرش را به آن اضافه کنید', file, code: `model_provider = "agenthub"\n\n[model_providers.agenthub]\nname = "AgentHub"\nbase_url = "${base}/openai/v1"\nwire_api = "responses"\nsupports_websockets = false\nenv_key = "AGENTHUB_KEY"${codexFeatures}` },
           { title: envWhere(win), code: envCmd(win, 'AGENTHUB_KEY', key) },
         ],
       }
@@ -45,7 +48,7 @@ export function setup({ tool, mode, win, base, key }) {
       experimental: true,
       about: 'Codex با اشتراک خود صاحب حساب کار می‌کند؛ هاب فقط مصرف را می‌شمارد و سقف را اعمال می‌کند.',
       steps: [
-        { title: 'خط model_provider باید بالای فایل و پیش از هر بخش [..] باشد', file, code: `model_provider = "agenthub"\n\n[model_providers.agenthub]\nname = "AgentHub"\nbase_url = "${base}/sub/codex"\nwire_api = "responses"\nrequires_openai_auth = true\nhttp_headers = { "X-AgentHub-Key" = "${key}" }` },
+        { title: 'خط model_provider باید بالای فایل و پیش از هر بخش [..] باشد؛ اگر بخش [features] از قبل هست، فقط خط زیرش را به آن اضافه کنید', file, code: `model_provider = "agenthub"\n\n[model_providers.agenthub]\nname = "AgentHub"\nbase_url = "${base}/sub/codex"\nwire_api = "responses"\nsupports_websockets = false\nrequires_openai_auth = true\nhttp_headers = { "X-AgentHub-Key" = "${key}" }${codexFeatures}` },
         { title: 'صاحب حساب روی همین سیستم وارد شود', code: 'codex login' },
       ],
     }

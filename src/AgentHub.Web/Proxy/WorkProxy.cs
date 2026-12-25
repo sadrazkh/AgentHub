@@ -38,10 +38,16 @@ public sealed class WorkProxy(HubHosts hosts, WorkTickets tickets, WorkCookie co
         {
             ctx.Response.Headers.CacheControl = "no-store";
             ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
-            if (rest == "/enter" && HttpMethods.IsGet(ctx.Request.Method)) await EnterAsync(ctx);
+            var get = HttpMethods.IsGet(ctx.Request.Method);
+            if (get && rest == "/start") ctx.Response.Redirect($"{hosts.PortalOrigin}/open?state={cookie.EnsureState(ctx)}");
+            else if (get && rest == "/enter") await EnterAsync(ctx);
             else ctx.Response.StatusCode = 404;
             return;
         }
+
+        // Everyone shares this origin, so a script one person's workspace installs would stay for the next person at the
+        // same browser. T3 Code has no service worker.
+        if (ctx.Request.Headers.ContainsKey("Service-Worker")) { ctx.Response.StatusCode = 403; return; }
 
         var (session, user) = await SignedInAsync(ctx);
         if (session is null || user is null) { await RefuseAsync(ctx); return; }
@@ -53,7 +59,9 @@ public sealed class WorkProxy(HubHosts hosts, WorkTickets tickets, WorkCookie co
         connections.Add(ctx, session);
         try
         {
-            using var _ = activity.Open(user.Id);
+            // A socket stays open in a forgotten tab, so on its own it is not activity; IdleRules sees it as a connection.
+            activity.Touch(user.Id);
+            using var _ = ctx.WebSockets.IsWebSocketRequest || ctx.Request.Headers.ContainsKey("Upgrade") ? null : activity.Open(user.Id);
             error = await forwarder.SendAsync(ctx, Destination(user.Username), _http, Config, _transformer);
         }
         finally { connections.Remove(ctx); }
@@ -70,7 +78,7 @@ public sealed class WorkProxy(HubHosts hosts, WorkTickets tickets, WorkCookie co
     {
         if (ctx.Request.Query["ticket"].ToString() is { Length: > 0 } ticket)
         {
-            if (tickets.Redeem(ticket) is { } redeemed && await users.ValidateAsync(redeemed) is not null) cookie.Set(ctx, redeemed);
+            if (tickets.Redeem(ticket, cookie.ReadState(ctx)) is { } redeemed && await users.ValidateAsync(redeemed) is not null) cookie.Set(ctx, redeemed);
             // A used ticket (page reload, back button) falls through to the cookie, if there is one.
             ctx.Response.Redirect("/__hub/enter");
             return;
@@ -89,7 +97,7 @@ public sealed class WorkProxy(HubHosts hosts, WorkTickets tickets, WorkCookie co
             if (pairing is null)
             {
                 if (DateTime.UtcNow - status.StartedAtUtc > ReadyLimit)
-                    await WorkPages.ErrorAsync(ctx, 503, "فضای کاری روشن است ولی پاسخ نمی‌دهد. از پنل خاموشش کنید و دوباره باز کنید.", hosts.PortalOrigin);
+                    await WorkPages.ErrorAsync(ctx, 503, "فضای کاری روشن است ولی هنوز پاسخ نمی‌دهد. اگر سرور تازه به‌روز شده، چند دقیقه دیگر دوباره تلاش کنید؛ اگر باز نشد، از پنل خاموش و روشنش کنید.", hosts.PortalOrigin);
                 else await WorkPages.StartingAsync(ctx);
                 return;
             }
@@ -171,6 +179,6 @@ public sealed class WorkProxy(HubHosts hosts, WorkTickets tickets, WorkCookie co
 
         private static string WithoutHubCookies(StringValues header) => string.Join("; ", header
             .SelectMany(line => (line ?? "").Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
-            .Where(c => c.Split('=', 2)[0].Trim() is not (WorkCookie.Name or AuthExtensions.PanelCookie)));
+            .Where(c => !HubCookies.IsOurs(c.Split('=', 2)[0].Trim())));
     }
 }

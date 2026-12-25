@@ -188,11 +188,20 @@ public sealed class HubClient
     public Task<JsonElement> LoginAsync(string username, string password) =>
         OkAsync(HttpMethod.Post, "/api/auth/login", new { username, password });
 
+    /// <summary>The panel's button up to the ticket: work host state, back to the panel, ticket bound to that state.</summary>
+    public async Task<string> TicketUrlAsync()
+    {
+        var start = (await OkAsync(HttpMethod.Post, "/api/workspace/open")).GetProperty("url").GetString()!;
+        using var page = await PageAsync(start);
+        var back = page.Headers.Location!.OriginalString;
+        Assert.StartsWith($"http://{HubFixture.Portal}/open?state=", back);
+        return (await OkAsync(HttpMethod.Post, "/api/workspace/open?state=" + back.Split('=')[1])).GetProperty("url").GetString()!;
+    }
+
     /// <summary>Panel -> ticket -> work host cookie. Returns the final redirect target.</summary>
     public async Task<string> OpenWorkspaceAsync()
     {
-        var url = (await OkAsync(HttpMethod.Post, "/api/workspace/open")).GetProperty("url").GetString()!;
-        using var first = await PageAsync(url);
+        using var first = await PageAsync(await TicketUrlAsync());
         Assert.Equal(HttpStatusCode.Redirect, first.StatusCode);
         Assert.Equal("/__hub/enter", first.Headers.Location!.OriginalString);
         using var second = await PageAsync($"http://{HubFixture.Work}/__hub/enter");

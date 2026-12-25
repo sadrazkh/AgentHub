@@ -39,7 +39,7 @@ public static partial class UserEndpoints
         api.MapPut("/users/{id:int}", UpdateAsync);
         api.MapDelete("/users/{id:int}", DeleteAsync);
 
-        api.MapPost("/users/{id:int}/password", async (int id, SetPasswordBody body, HttpContext ctx, HubDbContext db, HubChanges changes, CancellationToken ct) =>
+        api.MapPost("/users/{id:int}/password", async (int id, SetPasswordBody body, HttpContext ctx, HubDbContext db, HubChanges changes, LoginGuard guard, CancellationToken ct) =>
         {
             AuthEndpoints.RequireAcceptable(body.Password);
             var user = await FindAsync(db, id, ct);
@@ -48,6 +48,7 @@ public static partial class UserEndpoints
             user.SecurityStamp = LiveUsers.NewStamp();
             user.FailedLogins = 0;
             user.LockedUntilUtc = null;
+            guard.Clear(id);
             db.AddAudit(ctx, "user.password", $"username={user.Username}");
             await db.SaveChangesAsync(ct);
             await changes.PublishAsync(id);

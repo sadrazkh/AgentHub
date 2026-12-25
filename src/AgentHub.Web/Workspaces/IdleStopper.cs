@@ -14,7 +14,10 @@ public sealed class IdleRules
     /// <summary>Consecutive quiet checks (one a minute), so a pause inside a build is not taken for its end.</summary>
     public const int QuietChecks = 10;
 
-    private readonly Dictionary<string, (DateTime BusyAt, int Quiet)> _seen = [];
+    /// <summary>A tab that is still open keeps the workspace, but not for ever: after this long without a model call or CPU use it is forgotten.</summary>
+    public static readonly TimeSpan ForgottenTab = TimeSpan.FromHours(4);
+
+    private readonly Dictionary<string, (DateTime BusyAt, DateTime OpenAt, int Quiet)> _seen = [];
 
     public bool ShouldStop(WorkspaceStatus status, DateTime now, int idleMinutes, int openConnections, DateTime? lastActivityUtc)
     {
@@ -24,13 +27,15 @@ public sealed class IdleRules
             return false;
         }
         // First sight counts as activity: after a hub restart nothing is known about the past.
-        var (busyAt, quiet) = _seen.TryGetValue(status.Username, out var known) ? known : (now, 0);
-        if (openConnections > 0) busyAt = now;
+        var (busyAt, openAt, quiet) = _seen.TryGetValue(status.Username, out var known) ? known : (now, now, 0);
+        if (openConnections > 0) openAt = now;
         if (status.StartedAtUtc > busyAt) busyAt = status.StartedAtUtc.Value;
         if (lastActivityUtc > busyAt) busyAt = lastActivityUtc.Value;
         quiet = status.CpuPercent < QuietCpuPercent ? quiet + 1 : 0;
-        _seen[status.Username] = (busyAt, quiet);
-        return openConnections == 0 && quiet >= QuietChecks && now - busyAt >= TimeSpan.FromMinutes(idleMinutes);
+        _seen[status.Username] = (busyAt, openAt, quiet);
+        var idle = TimeSpan.FromMinutes(idleMinutes);
+        if (openConnections == 0) return quiet >= QuietChecks && now - (openAt > busyAt ? openAt : busyAt) >= idle;
+        return quiet >= ForgottenTab.TotalMinutes && now - busyAt >= (idle > ForgottenTab ? idle : ForgottenTab);
     }
 
     public void KeepOnly(IEnumerable<string> usernames)
@@ -69,9 +74,9 @@ public sealed class IdleStopper(IRunnerClient runner, WorkspaceService workspace
         foreach (var status in list)
         {
             if (!ids.TryGetValue(status.Username, out var id)) continue;
-            var last = activity.LastActivityUtc(id);
-            if (!_rules.ShouldStop(status, time.GetUtcNow().UtcDateTime, minutes, connections.Count(id), last)) continue;
-            if (!await workspaces.StopAsync(id, () => connections.Count(id) == 0 && activity.LastActivityUtc(id) == last)) continue;
+            var (last, open) = (activity.LastActivityUtc(id), connections.Count(id));
+            if (!_rules.ShouldStop(status, time.GetUtcNow().UtcDateTime, minutes, open, last)) continue;
+            if (!await workspaces.StopAsync(id, () => connections.Count(id) <= open && activity.LastActivityUtc(id) == last)) continue;
             log.LogInformation("Stopped idle workspace {Username}", status.Username);
             db.AddAudit(null, "workspace.idle_stop", $"username={status.Username}", actorId: null);
             await db.SaveChangesAsync(ct);

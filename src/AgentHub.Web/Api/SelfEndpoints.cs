@@ -43,10 +43,13 @@ public static class SelfEndpoints
             return await workspaces.InfoAsync(ctx.Me().Id, ct);
         });
 
-        self.MapPost("/workspace/open", (HttpContext ctx, WorkTickets tickets, HubHosts hosts) =>
+        // state: the value the work host put in this browser; without it the answer is where to get one.
+        self.MapPost("/workspace/open", (string? state, HttpContext ctx, WorkTickets tickets, HubHosts hosts) =>
         {
             if (!ctx.Me().HasWorkspace) throw WorkspaceService.NoWorkspace();
-            return new { url = $"{hosts.WorkOrigin}/__hub/enter?ticket={tickets.Issue(ctx.Session())}" };
+            if (state is null) return new { url = hosts.WorkOrigin + "/__hub/start" };
+            if (!WorkTickets.IsState(state)) throw ApiException.Invalid("invalid_state", "این پیوند درست نیست. فضای کاری را از پنل باز کنید.");
+            return new { url = $"{hosts.WorkOrigin}/__hub/enter?ticket={tickets.Issue(ctx.Session(), state)}" };
         });
     }
 }

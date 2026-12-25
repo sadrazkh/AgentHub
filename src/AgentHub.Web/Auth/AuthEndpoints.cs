@@ -15,8 +15,8 @@ public sealed record MeDto(int Id, string Username, string DisplayName, UserRole
 
 public static class AuthEndpoints
 {
-    public const int MaxFailures = 5;
-    public static readonly TimeSpan LockTime = TimeSpan.FromMinutes(10);
+    /// <summary>Wrong passwords from all unknown browsers together, against guessing from many addresses.</summary>
+    public const int MaxFailuresEverywhere = 50;
 
     public static void Map(RouteGroupBuilder api)
     {
@@ -27,23 +27,26 @@ public static class AuthEndpoints
     }
 
     private static async Task<MeDto> Login(LoginBody body, HttpContext ctx, HubDbContext db, LiveUsers users,
-        LoginLimiter limiter, IOptions<HubOptions> hub, ISettingsStore settings, CancellationToken ct)
+        LoginLimiter limiter, LoginGuard guard, IOptions<HubOptions> hub, ISettingsStore settings, CancellationToken ct)
     {
         CheckRate(ctx, limiter);
         var name = (body.Username ?? "").Trim().ToLowerInvariant();
         var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Username == name, ct);
         var passwordOk = Passwords.Verify(user?.PasswordHash, body.Password);
         var now = DateTime.UtcNow;
-        var locked = user?.LockedUntilUtc > now;
+        var source = guard.SourceOf(ctx, user?.Id ?? 0);
+        var locked = guard.IsLocked(source) || !source.Known && user?.LockedUntilUtc > now;
 
         if (user is null || !passwordOk || locked || !user.IsActive)
         {
             // Counted in SQL, so parallel guesses cannot overwrite each other's count. Id 0 matches nobody and
             // keeps the work the same when there is nothing to count.
-            var countFor = user is not null && !passwordOk && !locked ? user.Id : 0;
+            var counts = user is not null && !passwordOk && !locked;
+            if (counts) guard.Failed(source);
+            var countFor = counts && !source.Known ? user!.Id : 0;
             await db.Users.Where(u => u.Id == countFor).ExecuteUpdateAsync(s => s.SetProperty(u => u.FailedLogins, u => u.FailedLogins + 1), ct);
-            await db.Users.Where(u => u.Id == countFor && u.FailedLogins >= MaxFailures).ExecuteUpdateAsync(s => s
-                .SetProperty(u => u.FailedLogins, 0).SetProperty(u => u.LockedUntilUtc, now + LockTime), ct);
+            await db.Users.Where(u => u.Id == countFor && u.FailedLogins >= MaxFailuresEverywhere).ExecuteUpdateAsync(s => s
+                .SetProperty(u => u.FailedLogins, 0).SetProperty(u => u.LockedUntilUtc, now + LoginGuard.LockTime), ct);
             // An unknown name is not written down: people sometimes type their password there.
             db.AddAudit(ctx, "login.failed", user is null ? "unknown user" : $"username={user.Username}{(locked ? " locked" : "")}", actorId: null);
             await db.SaveChangesAsync(ct);
@@ -54,6 +57,7 @@ public static class AuthEndpoints
 
         await db.Users.Where(u => u.Id == user.Id).ExecuteUpdateAsync(s => s
             .SetProperty(u => u.FailedLogins, 0).SetProperty(u => u.LockedUntilUtc, (DateTime?)null).SetProperty(u => u.LastLoginUtc, now), ct);
+        guard.Succeeded(ctx, source);
         db.AddAudit(ctx, "login.ok", $"username={user.Username}", user.Id);
         await db.SaveChangesAsync(ct);
         await ctx.SignInUserAsync(user.Id, user.SecurityStamp);

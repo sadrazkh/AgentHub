@@ -20,6 +20,7 @@ public static class AuthExtensions
     {
         services.AddSingleton<LiveUsers>();
         services.AddSingleton<LoginLimiter>();
+        services.AddSingleton<LoginGuard>();
         services.AddSingleton<TrustedProxies>();
         services.TryAddTime();
 
@@ -32,7 +33,7 @@ public static class AuthExtensions
         services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
             .Configure<IOptions<HubOptions>>((o, hub) =>
             {
-                o.Cookie.Name = PanelCookie;
+                o.Cookie.Name = HubCookies.Name(PanelCookie, hub.Value.PublicScheme);
                 o.Cookie.HttpOnly = true;
                 o.Cookie.SameSite = SameSiteMode.Strict;
                 o.Cookie.SecurePolicy = hub.Value.PublicScheme == "https" ? CookieSecurePolicy.Always : CookieSecurePolicy.None;

@@ -21,10 +21,10 @@ internal abstract class UsageParser(long requestTextBytes)
     protected long OutputTextBytes { get; private set; }
     protected bool UsageSeen { get; set; }
 
-    public static UsageParser For(ProviderKind provider, string model, string upstreamModel, long requestTextBytes) => provider switch
+    public static UsageParser For(ProviderKind provider, string model, string upstreamModel, long requestTextBytes, DateTime nowUtc) => provider switch
     {
         ProviderKind.Anthropic => new AnthropicParser(upstreamModel, requestTextBytes),
-        ProviderKind.OpenAI => new OpenAiParser(model, requestTextBytes),
+        ProviderKind.OpenAI => new OpenAiParser(model, requestTextBytes, nowUtc),
         _ => new GeminiParser(requestTextBytes),
     };
 
@@ -151,11 +151,13 @@ internal sealed class AnthropicParser(string upstreamModel, long requestTextByte
 }
 
 /// <summary>Responses and Chat Completions. Cached and cache-written tokens are part of the input count.</summary>
-internal sealed class OpenAiParser(string model, long requestTextBytes) : UsageParser(requestTextBytes)
+internal sealed class OpenAiParser(string model, long requestTextBytes, DateTime nowUtc) : UsageParser(requestTextBytes)
 {
     private TokenUsage _usage = new();
     private string? _tier;
     private bool _finished;
+    private long _webSearches, _fileSearches;
+    private long? _billedSearches;
 
     public override void OnMessage(JsonElement root)
     {
@@ -167,7 +169,12 @@ internal sealed class OpenAiParser(string model, long requestTextBytes) : UsageP
             var response = Child(root, "response");
             _tier = Text(response, "service_tier") ?? _tier;
             Take(Child(response, "usage"));
-            if (type is "response.completed" or "response.incomplete" or "response.failed" or "response.done") Complete = UsageSeen;
+            if (type is "response.output_item.done") CountTool(Child(root, "item"));
+            if (type is "response.completed" or "response.incomplete" or "response.failed" or "response.done")
+            {
+                Complete = UsageSeen;
+                TakeTools(response);
+            }
             if (type is "response.failed") Failed = true;
             return;
         }
@@ -184,6 +191,7 @@ internal sealed class OpenAiParser(string model, long requestTextBytes) : UsageP
             if (Text(choice, "finish_reason") is not null) _finished = true;
         }
         Take(Child(root, "usage"));
+        TakeTools(root);
         // Some services repeat running totals in every chunk, so usage alone does not mean the end.
         if (UsageSeen && (_finished || Text(root, "object") != "chat.completion.chunk")) Complete = true;
     }
@@ -207,13 +215,41 @@ internal sealed class OpenAiParser(string model, long requestTextBytes) : UsageP
         UsageSeen = true;
     }
 
-    public override List<UsagePart> Result() => [new(null, Final(_usage) with { RateFactor = PriceRules.OpenAiFactor(model, _tier) })];
+    /// <summary>
+    /// The finished response repeats the items of the stream, so its list replaces what was counted on the way.
+    /// tool_usage is the provider's own count of billable searches and wins; it may be missing.
+    /// </summary>
+    private void TakeTools(JsonElement response)
+    {
+        _billedSearches = Number(Child(Child(response, "tool_usage"), "web_search"), "num_requests") ?? _billedSearches;
+        if (Child(response, "output") is not { ValueKind: JsonValueKind.Array } output || output.GetArrayLength() == 0) return;
+        (_webSearches, _fileSearches) = (0, 0);
+        foreach (var item in output.EnumerateArray()) CountTool(item);
+    }
+
+    /// <summary>Opening a page and searching inside it are web_search_call items too, but free.</summary>
+    private void CountTool(JsonElement item)
+    {
+        if (Text(item, "status") != "completed") return;
+        var type = Text(item, "type");
+        if (type == "web_search_call" && Text(Child(item, "action"), "type") == "search") _webSearches++;
+        if (type == "file_search_call") _fileSearches++;
+    }
+
+    public override List<UsagePart> Result() =>
+    [
+        new(null, Final(_usage) with
+        {
+            RateFactor = PriceRules.OpenAiFactor(model, _tier, nowUtc), WebSearches = _billedSearches ?? _webSearches, FileSearches = _fileSearches,
+        }),
+    ];
 }
 
 /// <summary>Every chunk repeats the totals so far. Cached tokens are part of the prompt; thoughts are billed as output.</summary>
 internal sealed class GeminiParser(long requestTextBytes) : UsageParser(requestTextBytes)
 {
     private TokenUsage _usage = new();
+    private string? _tier;
     private bool _finished;
 
     public override void OnMessage(JsonElement root)
@@ -232,6 +268,7 @@ internal sealed class GeminiParser(long requestTextBytes) : UsageParser(requestT
         var u = Child(root, "usageMetadata");
         if (u.ValueKind == JsonValueKind.Object)
         {
+            _tier = Text(u, "serviceTier") ?? _tier;
             var prompt = (Number(u, "promptTokenCount") ?? 0) + (Number(u, "toolUsePromptTokenCount") ?? 0);
             var cached = Math.Min(Number(u, "cachedContentTokenCount") ?? 0, prompt);
             _usage = new()
@@ -246,5 +283,5 @@ internal sealed class GeminiParser(long requestTextBytes) : UsageParser(requestT
 
     public override void OnEnd() => Complete |= UsageSeen;
 
-    public override List<UsagePart> Result() => [new(null, Final(_usage))];
+    public override List<UsagePart> Result() => [new(null, Final(_usage) with { RateFactor = PriceRules.GeminiFactor(_tier) })];
 }

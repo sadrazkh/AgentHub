@@ -1,6 +1,7 @@
 using AgentHub.Core.Data;
 using AgentHub.Core.Workspaces;
 using AgentHub.Web.Api;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgentHub.Web.Auth;
@@ -19,6 +20,8 @@ public sealed record ApiAccess(bool Anonymous, bool BeforePasswordChange)
 public sealed class ApiGuard(RequestDelegate next, ILogger<ApiGuard> log)
 {
     public const string HeaderName = "X-Requested-With", HeaderValue = "agenthub";
+    /// <summary>Bodies are read into memory before an endpoint runs, so strangers get very little.</summary>
+    private const long MaxBody = 1 << 20, MaxPublicBody = 16 << 10;
 
     public async Task InvokeAsync(HttpContext ctx)
     {
@@ -28,6 +31,9 @@ public sealed class ApiGuard(RequestDelegate next, ILogger<ApiGuard> log)
         {
             Check(ctx);
             await next(ctx);
+            // The framework answers an unreadable or too large body with a bare status.
+            if (ctx.Response is { HasStarted: false, StatusCode: 400 or 413 or 415, ContentType: null })
+                await Translate(new BadHttpRequestException("", ctx.Response.StatusCode)).WriteAsync(ctx);
         }
         catch (Exception e) when (!ctx.Response.HasStarted && !ctx.RequestAborted.IsCancellationRequested)
         {
@@ -47,6 +53,8 @@ public sealed class ApiGuard(RequestDelegate next, ILogger<ApiGuard> log)
             throw new ApiException(403, "missing_header", "این درخواست از پنل فرستاده نشده است.");
 
         var access = endpoint.Metadata.GetMetadata<ApiAccess>();
+        if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size)
+            size.MaxRequestBodySize = access is { BeforePasswordChange: true } ? MaxPublicBody : MaxBody;
         if (access is { Anonymous: true }) return;
         var me = ctx.FindMe() ?? throw new ApiException(401, "unauthenticated", "لطفاً دوباره وارد شوید.");
         if (me.MustChangePassword && access is not { BeforePasswordChange: true })

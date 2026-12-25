@@ -14,6 +14,8 @@ public static class ProxyExtensions
         services.AddSingleton<OpenConnections>();
         services.AddSingleton<WorkProxy>();
         services.AddHostedService<ConnectionSweeper>();
+        // Running model calls get this long to finish; it must end before docker's stop_grace_period of 30 s.
+        services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(20));
         return services;
     }
 
@@ -23,6 +25,7 @@ public static class ProxyExtensions
         var hosts = app.Services.GetRequiredService<HubHosts>();
         var work = app.Services.GetRequiredService<WorkProxy>();
         var proxies = app.Services.GetRequiredService<TrustedProxies>();
+        app.Lifetime.ApplicationStopping.Register(app.Services.GetRequiredService<OpenConnections>().CloseAll);
 
         app.Use(async (ctx, next) =>
         {

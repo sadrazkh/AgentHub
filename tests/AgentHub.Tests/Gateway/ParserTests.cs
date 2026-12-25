@@ -10,7 +10,7 @@ public class ParserTests
 {
     private static (List<UsagePart> Parts, UsageParser Parser) Run(ProviderKind provider, string body, bool sse, int piece = int.MaxValue, bool clean = true, long requestBytes = 0, string model = "m")
     {
-        var parser = UsageParser.For(provider, model, model, requestBytes);
+        var parser = UsageParser.For(provider, model, model, requestBytes, new DateTime(2026, 12, 25, 0, 0, 0, DateTimeKind.Utc));
         using var meter = new ResponseMeter(parser, sse);
         var bytes = Encoding.UTF8.GetBytes(body);
         for (var i = 0; i < bytes.Length; i += piece)
@@ -78,6 +78,41 @@ public class ParserTests
         var (parts, parser) = Run(ProviderKind.OpenAI, stream, true, piece);
         Assert.True(parser.Complete);
         Assert.Equal(new TokenUsage { Input = 1000, CacheRead = 4000, CacheWrite = 7000, CacheWriteLong = 4000, Output = 90 }, Assert.Single(parts).Usage);
+    }
+
+    private const string OpenAiSearchItems =
+        """{"type":"web_search_call","status":"completed","action":{"type":"search","queries":["a","b"]}},""" +
+        """{"type":"web_search_call","status":"completed","action":{"type":"open_page","url":"https://x"}},""" +
+        """{"type":"web_search_call","status":"failed","action":{"type":"search"}},""" +
+        """{"type":"file_search_call","status":"completed","queries":["a"]}""";
+
+    [Fact]
+    public void OpenAi_searches_are_counted_once()
+    {
+        const string usage = "\"usage\":{\"input_tokens\":1,\"output_tokens\":1}";
+        var done = string.Concat(JsonDocument.Parse($"[{OpenAiSearchItems}]").RootElement.EnumerateArray()
+            .Select(i => $"data: {{\"type\":\"response.output_item.done\",\"item\":{i.GetRawText()}}}\n\n"));
+        string End(string more) => $"data: {{\"type\":\"response.completed\",\"response\":{{{more}{usage}}}}}\n\n";
+        (long, long) Count(string body, bool sse, bool clean = true)
+        {
+            var u = Assert.Single(Run(ProviderKind.OpenAI, body, sse, clean: clean).Parts).Usage;
+            return (u.WebSearches, u.FileSearches);
+        }
+
+        Assert.Equal((1, 1), Count(done + End($"\"output\":[{OpenAiSearchItems}],"), true));
+        Assert.Equal((1, 1), Count(done + End("\"output\":[],"), true)); // some services leave the list empty at the end
+        Assert.Equal((1, 1), Count(done, true, clean: false));
+        Assert.Equal((1, 1), Count($"{{\"object\":\"response\",\"output\":[{OpenAiSearchItems}],{usage}}}", false));
+        // The provider's own count of billable searches wins, also when it is zero.
+        Assert.Equal((0, 1), Count(done + End("\"tool_usage\":{\"web_search\":{\"num_requests\":0}},"), true));
+        Assert.Equal((4, 1), Count($"{{\"object\":\"response\",\"output\":[{OpenAiSearchItems}],\"tool_usage\":{{\"web_search\":{{\"num_requests\":4}}}},{usage}}}", false));
+    }
+
+    [Fact]
+    public void Gemini_service_tier_scales_the_price()
+    {
+        var (parts, _) = Run(ProviderKind.Gemini, """{"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":1,"serviceTier":"priority"}}""", false);
+        Assert.Equal(new TokenUsage { Input = 10, Output = 1, RateFactor = 1.8m }, Assert.Single(parts).Usage);
     }
 
     [Fact]

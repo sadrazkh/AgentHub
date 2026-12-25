@@ -212,6 +212,62 @@ public class GatewayTests
         Assert.Equal(("/backend-api/codex/responses", "acc"), (up.Requests.Last().PathAndQuery, up.Requests.Last().Header("ChatGPT-Account-ID")));
     }
 
+    /// <summary>The paths and headers Codex 0.180.0 uses with a ChatGPT login (openai/codex, tag rust-v0.180.0).</summary>
+    [Fact]
+    public async Task Codex_with_a_chatgpt_login_reaches_every_path_it_needs()
+    {
+        await using var up = await FakeUpstream.StartAsync(FakeUpstream.Json("""{"models":[]}"""));
+        await using var hub = await Hub.StartAsync(up.Url);
+        (string, string)[] headers =
+        [
+            ("Authorization", "Bearer jwt"), ("X-AgentHub-Key", hub.Key), ("ChatGPT-Account-ID", "acc"), ("originator", "codex_exec"), ("session-id", "s"), ("thread-id", "t"),
+            ("x-client-request-id", "r"), ("x-codex-turn-metadata", "{\"a\":1}"), ("x-codex-beta-features", "remote_compaction_v2"), ("x-openai-internal-codex-responses-lite", "true"),
+        ];
+        using var get = hub.Post("/gw/sub/codex/models?client_version=0.180.0", "", headers);
+        (get.Method, get.Content) = (HttpMethod.Get, null);
+        using var models = await hub.Client.SendAsync(get);
+        Assert.Equal((HttpStatusCode.OK, """{"models":[]}"""), (models.StatusCode, await models.Content.ReadAsStringAsync()));
+        foreach (var path in new[] { "responses", "responses/compact", "memories/trace_summarize" })
+        {
+            using var r = await hub.SendAsync("/gw/sub/codex/" + path, """{"model":"gpt-6.2-sol"}""", headers);
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        }
+        Assert.Equal(["models?client_version=0.180.0", "responses", "responses/compact", "memories/trace_summarize"],
+            up.Requests.Select(q => q.PathAndQuery.Replace("/backend-api/codex/", "")));
+        Assert.All(up.Requests, q =>
+        {
+            Assert.All(headers.Where(h => h.Item1 != "X-AgentHub-Key"), h => Assert.Equal(h.Item2, q.Header(h.Item1)));
+            Assert.Null(q.Header("X-AgentHub-Key"));
+        });
+    }
+
+    /// <summary>What code.claude.com/docs/en/llm-gateway-protocol asks of a gateway.</summary>
+    [Theory]
+    [InlineData("/gw/anthropic")]
+    [InlineData("/gw/sub/anthropic")]
+    public async Task Claude_code_headers_pass_in_both_directions(string root)
+    {
+        await using var up = await FakeUpstream.StartAsync((ctx, s) =>
+        {
+            ctx.Response.Headers["anthropic-ratelimit-unified-status"] = "allowed";
+            ctx.Response.Headers["request-id"] = "req_1";
+            ctx.Response.Headers["x-should-retry"] = "false";
+            return FakeUpstream.Json("""{"type":"error","error":{"type":"invalid_request_error","message":"no"}}""", 400)(ctx, s);
+        });
+        await using var hub = await Hub.StartAsync(up.Url);
+        const string body = """{"model":"claude-opus-5-6","context_management":{"edits":[]},"unknown_field":1}""";
+        foreach (var path in new[] { "/v1/messages?beta=true", "/v1/messages/count_tokens?beta=true" })
+        {
+            using var r = await hub.SendAsync(root + path, body, ("Authorization", root.Contains("sub") ? "Bearer login" : "Bearer " + hub.Key), ("X-AgentHub-Key", hub.Key),
+                ("anthropic-version", "2023-06-01"), ("anthropic-beta", "a-2026-01-01,b-2026-01-01"), ("x-claude-code-session-id", "s"));
+            Assert.Equal((HttpStatusCode.BadRequest, "no"), (r.StatusCode, Error(await r.Content.ReadAsStringAsync()).GetProperty("message").GetString()));
+            Assert.Equal(("allowed", "req_1", "false"), (r.Headers.GetValues("anthropic-ratelimit-unified-status").Single(), r.Headers.GetValues("request-id").Single(), r.Headers.GetValues("x-should-retry").Single()));
+            var seen = up.Requests.Last();
+            Assert.Equal((path, body, "2023-06-01", "a-2026-01-01,b-2026-01-01", "s"),
+                (seen.PathAndQuery, seen.Text, seen.Header("anthropic-version"), seen.Header("anthropic-beta"), seen.Header("x-claude-code-session-id")));
+        }
+    }
+
     [Fact]
     public async Task Own_subscription_refuses_a_hub_key_among_the_login_headers()
     {
@@ -600,6 +656,11 @@ public class GatewayTests
         Assert.Equal(HttpStatusCode.OK, hello.StatusCode);
         using var ws = await hub.Client.GetAsync("/gw/openai/v1/responses");
         Assert.Equal(HttpStatusCode.UpgradeRequired, ws.StatusCode);
+        using var upgrade = new HttpRequestMessage(HttpMethod.Get, "/gw/sub/codex/responses");
+        upgrade.Headers.TryAddWithoutValidation("Connection", "Upgrade");
+        upgrade.Headers.TryAddWithoutValidation("Upgrade", "websocket");
+        using var codex = await hub.Client.SendAsync(upgrade);
+        Assert.Equal(HttpStatusCode.UpgradeRequired, codex.StatusCode); // Codex then falls back to plain HTTP
     }
 
     [Fact]

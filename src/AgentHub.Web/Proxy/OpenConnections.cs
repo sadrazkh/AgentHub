@@ -12,6 +12,12 @@ public sealed class OpenConnections(LiveUsers users)
     public void Remove(HttpContext ctx) => _open.TryRemove(ctx, out _);
     public int Count(int userId) => _open.Values.Count(s => s.UserId == userId);
 
+    /// <summary>Editor sockets never end by themselves and would hold up every restart of the hub.</summary>
+    public void CloseAll()
+    {
+        foreach (var ctx in _open.Keys) ctx.Abort();
+    }
+
     /// <summary>A socket is checked when it opens; this ends those whose user was deactivated or signed out since.</summary>
     public async Task CloseInvalidAsync(CancellationToken ct)
     {

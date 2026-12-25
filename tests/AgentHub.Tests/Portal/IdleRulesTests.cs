@@ -23,6 +23,9 @@ public sealed class IdleRulesTests
     [Fact] public void After_a_build_ends_it_stops() => Assert.Equal(109, Run(200, m => m < 100 ? 80 : 1));
     [Fact] public void Unknown_cpu_counts_as_busy() => Assert.Null(Run(600, _ => null));
     [Fact] public void Open_connection_keeps_it_and_restarts_the_clock() => Assert.Equal(130, Run(300, _ => 1, open: m => m <= 100 ? 1 : 0));
+    [Fact] public void A_forgotten_tab_is_stopped_after_hours() => Assert.Equal(240, Run(600, _ => 1, open: _ => 1));
+    [Fact] public void An_open_tab_with_work_is_kept() => Assert.Null(Run(1000, m => m % 200 == 0 ? 60 : 1, open: _ => 1));
+    [Fact] public void An_open_tab_with_model_calls_is_kept() => Assert.Null(Run(1000, _ => 1, open: _ => 1, activity: m => Start.AddMinutes(m - m % 200)));
     [Fact] public void Gateway_activity_restarts_the_clock() => Assert.Equal(80, Run(300, _ => 1, activity: m => Start.AddMinutes(Math.Min(m, 50))));
     [Fact] public void A_recent_start_counts() => Assert.Equal(45, Run(300, _ => 1, startedAt: Start.AddMinutes(15)));
     [Fact] public void Zero_minutes_means_never() => Assert.Null(Run(600, _ => 0, idle: 0));

@@ -33,10 +33,11 @@ UI language: Persian, RTL. Code, comments, API: English. Error `message`s shown 
 * `PortalHost`: panel `/`, API `/api/**`, gateway `/gw/**`.
 * `WorkHost`: every path goes to the signed-in user's own container. Cookie `ah_work` (HttpOnly, Secure
   when https, SameSite=Lax), independent of the panel cookie, so code running in a workspace origin can never
-  call the panel API. Handoff: panel `POST /api/workspace/open` -> `{ url }` =
-  `{scheme}://{WorkHost}/__hub/enter?ticket=...` (single use, 60 s, bound to the user) -> hub sets
-  `ah_work`, asks the runner for a pairing link, redirects to T3's `/pair#token=...`.
-  The proxy strips `ah_work` before forwarding and overwrites `X-Forwarded-*`. WebSockets must pass.
+  call the panel API. Handoff: panel `POST /api/workspace/open` -> `{ url }` = `{WorkHost}/__hub/start` -> hub
+  sets `ah_state` and redirects to panel `/open?state=...` -> `POST workspace/open?state=...` -> `{ url }` =
+  `{WorkHost}/__hub/enter?ticket=...` (single use, 60 s, valid only with the same `ah_state`, so a ticket sent
+  to a colleague is worthless) -> hub sets `ah_work`, asks the runner for a pairing link, redirects to T3's `/pair#token=...`.
+  The proxy strips every `ah_*` cookie before forwarding and overwrites `X-Forwarded-*`. WebSockets must pass.
 * Unknown Host -> 421.
 
 ## Gateway `/gw`
@@ -62,7 +63,7 @@ Limit refusals: HTTP 429 with `x-should-retry: false`, the provider's own error 
 
 ## Panel API `/api` (JSON camelCase, enums as numbers, times ISO UTC)
 
-Cookie `ah_session` (HttpOnly, SameSite=Strict). Every non-GET needs header `X-Requested-With: agenthub`.
+Cookie `ah_session` (HttpOnly, SameSite=Strict). With https every hub cookie is named `__Host-ah_*`. Every non-GET needs header `X-Requested-With: agenthub`.
 Errors: `{ "error": "code", "message": "متن فارسی" }`, 400/401/403/404/409.
 
 Anonymous / self:
@@ -70,7 +71,7 @@ Anonymous / self:
 * `POST auth/password {current,next}` (min 10 chars). While `mustChangePassword`, every other call is 403 `password_change_required`.
 * `Me = {id,username,displayName,role,mustChangePassword,hasWorkspace,portalUrl,workHost,timeZone,monthCalendar,weekStart}`
 * `GET my/limits` -> `LimitState[]`; `GET my/usage?from&to` -> `UsageReport` (only self)
-* `GET workspace` -> `{enabled,state,startedAtUtc,cpuPercent,memoryUsedMb,cpuLimit,memoryMb}`; `POST workspace/start`; `POST workspace/stop`; `POST workspace/open` -> `{url}`
+* `GET workspace` -> `{enabled,state,startedAtUtc,cpuPercent,memoryUsedMb,cpuLimit,memoryMb}`; `POST workspace/start`; `POST workspace/stop`; `POST workspace/open?state=` -> `{url}`
 * `GET my/devices` -> `Device[]` (no key)
 
 Admin:

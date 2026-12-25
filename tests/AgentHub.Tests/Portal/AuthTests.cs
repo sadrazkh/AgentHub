@@ -36,16 +36,34 @@ public sealed class AuthTests(HubFixture hub)
     [Fact]
     public async Task Wrong_password_unknown_user_and_locked_account_look_the_same()
     {
-        var (_, id, name) = await hub.SignedInUserAsync();
-        async Task<string> Fail(string user, string password)
+        var (client, id, name) = await hub.SignedInUserAsync();
+        var known = hub.Client();
+        await known.LoginAsync(name, HubFixture.Password);
+        var attacker = hub.Client();
+        async Task<string> Fail(string user, string password, HubClient? from = null)
         {
-            using var r = await hub.Client().SendAsync(Post, "/api/auth/login", new { username = user, password });
+            using var r = await (from ?? attacker).SendAsync(Post, "/api/auth/login", new { username = user, password });
             Assert.Equal(HttpStatusCode.Unauthorized, r.StatusCode);
             return await r.Content.ReadAsStringAsync();
         }
         var unknown = await Fail("nobody-here", "whatever-password");
-        for (var i = 0; i < AuthEndpoints.MaxFailures; i++) Assert.Equal(unknown, await Fail(name, "wrong-password"));
+        for (var i = 0; i < LoginGuard.MaxFailures; i++) Assert.Equal(unknown, await Fail(name, "wrong-password"));
         Assert.Equal(unknown, await Fail(name, HubFixture.Password)); // locked: even the right password
+
+        // Nobody else is shut out by that: neither another address nor a browser that signed in before.
+        await hub.Client().LoginAsync(name, HubFixture.Password);
+        known.Address = attacker.Address;
+        await known.LoginAsync(name, HubFixture.Password);
+        for (var i = 0; i < LoginGuard.MaxFailures; i++) await Fail(name, "wrong-password", known);
+        Assert.Equal(unknown, await Fail(name, HubFixture.Password, known));
+
+        // Guessing from many addresses closes the account to every unknown browser.
+        for (var i = 0; i < AuthEndpoints.MaxFailuresEverywhere; i++) await Fail(name, "wrong-password", hub.Client());
+        Assert.Equal(unknown, await Fail(name, HubFixture.Password, hub.Client()));
+        await client.OkAsync(Post, "/api/auth/logout");
+        await client.LoginAsync(name, HubFixture.Password);
+        // Signing in counts as the end of the attack, so put the lock back to look at it.
+        for (var i = 0; i < AuthEndpoints.MaxFailuresEverywhere; i++) await Fail(name, "wrong-password", hub.Client());
 
         await using (var db = hub.Db())
         {
@@ -69,6 +87,13 @@ public sealed class AuthTests(HubFixture hub)
         client.Address = "1.2.3.4, " + client.Address;
         await client.FailsAsync(429, "too_many_requests", Post, "/api/auth/login", new { username = "ghost", password = "x" });
         await hub.Client().FailsAsync(401, "invalid_credentials", Post, "/api/auth/login", new { username = "ghost", password = "x" });
+    }
+
+    [Fact]
+    public async Task Large_bodies_are_refused_before_they_are_read()
+    {
+        await hub.Client().FailsAsync(413, "invalid_request", Post, "/api/auth/login", new { username = new string('a', 20_000), password = "x" });
+        await hub.Admin.FailsAsync(413, "invalid_request", Post, "/api/groups", new { name = new string('a', 1_100_000) });
     }
 
     [Fact]
@@ -132,14 +157,19 @@ public sealed class AuthTests(HubFixture hub)
     public async Task Session_cookie_flags_follow_the_scheme()
     {
         using var plain = await hub.Client().SendAsync(Post, "/api/auth/login", new { username = "admin", password = HubFixture.Password });
-        var cookie = Assert.Single(plain.Headers.GetValues("Set-Cookie")).ToLowerInvariant();
-        Assert.StartsWith("ah_session=", cookie);
+        var cookie = Assert.Single(plain.Headers.GetValues("Set-Cookie"), c => c.StartsWith("ah_session=")).ToLowerInvariant();
         Assert.Contains("httponly", cookie);
         Assert.Contains("samesite=strict", cookie);
 
         await using var https = hub.Create(Path.Combine(hub.DataDir, "https"), new() { ["PublicScheme"] = "https" });
         using var secure = await hub.Client(https).SendAsync(Post, "/api/auth/login", new { username = "admin", password = HubFixture.AdminPassword });
-        Assert.Contains("secure", Assert.Single(secure.Headers.GetValues("Set-Cookie")));
+        Assert.All(secure.Headers.GetValues("Set-Cookie"), c =>
+        {
+            Assert.StartsWith("__Host-ah_", c);
+            Assert.Contains("; secure", c);
+            Assert.Contains("path=/", c);
+            Assert.DoesNotContain("domain=", c);
+        });
     }
 
     [Fact]

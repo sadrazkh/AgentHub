@@ -22,9 +22,14 @@ jobs:
         with: { node-version: 24 }
       - run: npm ci --no-fund --no-audit && npm test && npm run build
         working-directory: client
-      - run: dotnet test tests/AgentHub.Tests
-      - run: bash deploy/tests/run.sh
-      - run: shellcheck -S warning deploy/agenthub.sh deploy/healthcheck.sh deploy/workspace/entrypoint.sh deploy/tests/*.sh
+      - run: dotnet test tests/AgentHub.Tests 2>&1 | tee dotnet.log
+        shell: bash
+      - run: bash deploy/tests/run.sh 2>&1 | tee scripts.log
+        shell: bash
+      - run: shellcheck -S warning deploy/agenthub.sh deploy/healthcheck.sh deploy/workspace/entrypoint.sh deploy/tests/*.sh 2>&1 | tee shellcheck.log
+        shell: bash
+      - if: failure()
+        run: bash deploy/tests/annotate.sh dotnet.log scripts.log shellcheck.log
 
   # A real installation on this machine: images, TLS, T3 Code, the three CLIs, the network rules, update, backup and restore.
   install:
@@ -32,10 +37,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - run: sudo bash deploy/tests/e2e.sh
+      - run: sudo bash deploy/tests/e2e.sh 2>&1 | tee e2e.log
+        shell: bash
       - if: failure()
-        run: |
-          sudo docker ps -a
-          sudo iptables -S
-          systemctl status --no-pager agenthub-firewall || true
-          for c in agenthub-hub agenthub-runner agenthub-caddy-1 ah-ws-sara; do echo "== $c"; sudo docker logs --tail 80 "$c" 2>&1 || true; done
+        run: sudo bash deploy/tests/annotate.sh e2e.log
